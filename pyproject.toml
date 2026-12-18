@@ -1,0 +1,30 @@
+[project]
+name = "tr-verlustausgleichsstopf"
+version = "0.1.0"
+description = "Austrian moving-average realized gain calculator for Trade Republic timeline exports"
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.17",
+    "pyright>=1.1",
+    "pdfplumber>=0.11.10",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+extend-exclude = ["tr_export"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "PLW", "RUF"]
+# German output and TR templates intentionally use × and – characters.
+ignore = ["RUF001", "RUF003"]
+
+[tool.pyright]
+include = ["compute_avg_cost.py", "tests"]

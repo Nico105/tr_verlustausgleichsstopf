@@ -6,7 +6,8 @@ Kleines Script, das aus dem Trade-Republic-Timeline-Export (`all_events.json`) d
 
 - Liest ausgeführte Käufe/Verkäufe, Sparpläne, Saveback-Käufe, Tilgungen und Steuerkorrekturen aus `all_events.json` (von `pytr dl_docs`).
 - Durchschnittskosten pro ISIN (gleitender Durchschnitt), ein gemeinsamer Topf für alle Wertpapiere.
-- Schreibt Detail-CSV `verlusttopf_<year>_sales.csv` mit Erlös, Kostenbasis, PnL.
+- Schreibt Detail-CSV `verlusttopf_<year>_sales.csv` mit Erlös, Kostenbasis, PnL (Dezimalkomma; Produktnamen bleiben unverändert).
+- CLI-Option `--list` (oder `--all`): zeigt alle für den Topf gezählten Buchungen inkl. Steuerkorrekturen als Tabelle `Datum | Produkt/Ereignis | PnL` samt Gesamtrechnung.
 - CLI-Option `--year` (Standard: aktuelles Jahr).
 
 ## Voraussetzungen
@@ -45,7 +46,7 @@ Ausgabe auf der Konsole und CSV `verlusttopf_<year>_sales.csv`.
 - Steuerkorrekturen (Steuerrückerstattungen) werden separat ausgewiesen und in der Gesamtsumme berücksichtigt.
 - Wenn frühere Käufe fehlen, wird der Kostensatz zu niedrig → Warnung im Output.
 - Keine steuerliche Beratung, keine Teilfreistellungen/Quellensteuer; rein gleitender Durchschnitt.
-- Instrument-Typ wird aktuell nicht für verschiedene Töpfe verwendet; alle Wertpapiere fließen in denselben Pool (27,5 % KESt).
+- Instrument-Typ wird nicht für verschiedene Töpfe verwendet; alle Wertpapiere fließen bewusst in denselben Pool (27,5 % KESt). Dafür gibt es keine Warnung.
 - Spesen/Gebühren werden für die steuerliche Bemessungsgrundlage ignoriert (nicht abzugsfähig bei privaten Kapitaleinkünften in AT).
 
 ## Dateien im Repo
@@ -62,13 +63,20 @@ Ausgabe auf der Konsole und CSV `verlusttopf_<year>_sales.csv`.
 
 MIT (wie das pytr-Projekt, auf dem der Export basiert).
 
-## Tests
+## Tests und Linting
 
-- Erfordern nur `pytest` (kein Netz). Beispiel:
+Die Dev-Abhängigkeiten (`pytest`, `ruff`, `pyright`, `pdfplumber`) stehen in `pyproject.toml`:
 
 ```bash
-pip install pytest  # oder uv add pytest
-pytest -q
+uv sync
+uv run pytest -q
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
 ```
 
-Tests prüfen das Parsing der Event-Struktur, die gleitende Durchschnittsberechnung sowie Warnungen (fehlender Bestand, Derivate im gemeinsamen Pool).
+VS Code nutzt über `.vscode/settings.json` automatisch die `.venv`-Umgebung mit `pytest` und den Tests.
+
+Tests prüfen das Parsing der Event-Struktur, die gleitende Durchschnittsberechnung sowie Warnungen (z. B. fehlender Bestand); ein gemeinsamer Topf für Derivate und andere Wertpapiere erzeugt bewusst keine Warnung. Zusätzlich prüft `tests/test_tax_report_validation.py` alle lokal verfügbaren Jahres-Steuerreports unter `tr_export/Misc/Steuerbericht/` gegen die Berechnung des jeweiligen Jahres, falls `tr_export/` vorhanden ist; sonst wird der Test übersprungen. Die PDFs werden mit der Python-Bibliothek `pdfplumber` gelesen; `pdftotext` wird nicht mehr benötigt. Hinweise für Coding-Agents stehen in `AGENTS.md`.
+
+Der Steuerreport-Test erlaubt eine Abweichung von **weniger als 0,5 EUR** zwischen der Berechnung und den Netto-Kapitalgewinnen aus dem Report (`Saldo - Dividenden`). Die Toleranz ist nötig, weil Trade Republic die Beträge im Report auf Cent rundet, während die Berechnung mit ungerundeten Durchschnittskosten weiterrechnet. Die Rundungen summieren sich über mehrere Verkäufe und können deshalb eine kleine Differenz erzeugen; größere Abweichungen lassen den Test fehlschlagen.

@@ -12,6 +12,7 @@ timeline/
 *.pdf
 *.csv
 *.json
+!.vscode/settings.json
 
 # env / cache
 __pycache__/
@@ -21,3 +22,5 @@ __pycache__/
 .venv/
 .env
 .cache/
+.pytest_cache/
+.ruff_cache/
