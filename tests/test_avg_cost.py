@@ -213,3 +213,103 @@ def test_fractional_shares():
     assert abs(realized - 185.0) < 1e-6
     assert len(per_sale) == 1
     assert abs(per_sale[0]["cost_basis"] - 370.0) < 1e-6
+
+
+def test_cancelled_expired_rejected_and_deleted_orders_ignored():
+    cases = [
+        ("TRADING_ORDER_CANCELLED", "Limit Sell Order gelöscht", None),
+        ("TRADING_ORDER_EXPIRED", "Limit Sell Order abgelaufen", None),
+        ("TRADING_ORDER_REJECTED", "Verkaufsorder abgelehnt", None),
+        (None, "Limit Sell Order gelöscht", None),
+    ]
+    for event_type, subtitle, status in cases:
+        ev = make_event("sell", isin="US0000000012", shares=10, price=100)
+        ev["subtitle"] = subtitle
+        ev["status"] = status
+        if event_type:
+            ev["eventType"] = event_type
+        assert parse(ev) is None
+
+
+def test_savings_plan_and_saveback_buys():
+    sp_ev = make_event("buy", isin="IE000X59ZHE2", shares=5.527915, price=9.045, fee=0, dt="2026-08-03T08:30:00.000+0000")
+    sp_ev["eventType"] = "TRADING_SAVINGSPLAN_EXECUTED"
+    sp_ev["subtitle"] = "Sparplan ausgeführt"
+    sp = parse(sp_ev)
+    assert sp["side"] == "buy"
+    assert sp["isin"] == "IE000X59ZHE2"
+    assert abs(sp["shares"] - 5.527915) < 1e-6
+
+    sb_ev = make_event("buy", isin="IE000X59ZHE2", shares=0.12493, price=9.04, fee=0, dt="2026-08-03T14:24:00.000+0000")
+    sb_ev["eventType"] = "SAVEBACK_AGGREGATE"
+    sb_ev["subtitle"] = "Saveback"
+    for row in sb_ev["details"]["sections"][1]["data"]:
+        if row["title"] == "Summe":
+            row["title"] = "Gesamt"
+    sb = parse(sb_ev)
+    assert sb["side"] == "buy"
+    assert abs(sb["total"] + 1.13) < 1e-6
+
+
+def test_tilgung_uses_certificate_isin_and_gross_proceeds():
+    ev = {
+        "timestamp": "2026-01-21T08:00:00.000+0000",
+        "title": "Long 463,49 $",
+        "subtitle": "Tilgung",
+        "status": "EXECUTED",
+        "eventType": "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND",
+        "icon": "logos/US5949181045/v2",
+        "avatar": {"asset": "logos/US5949181045/v2"},
+        "amount": {"currency": "EUR", "value": 0.10, "fractionDigits": 2},
+        "details": {
+            "sections": [
+                {
+                    "type": "header",
+                    "title": "Du hast 0,10 € erhalten",
+                    "data": {"icon": {"asset": "logos/DE000VK2ZJ32/v2"}},
+                },
+                {
+                    "type": "table",
+                    "data": [
+                        {"title": "Event", "detail": {"text": "Tilgung"}},
+                        {"title": "Aktien entfernt", "detail": {"text": "100.000000"}},
+                        {"title": "Bruttoertrag", "detail": {"text": "0,10 €"}},
+                    ],
+                },
+            ]
+        },
+    }
+    t = parse(ev)
+    assert t["side"] == "sell"
+    assert t["redemption"] is True
+    assert t["isin"] == "DE000VK2ZJ32"
+    assert abs(t["shares"] - 100.0) < 1e-6
+    assert abs(t["total"] - 0.10) < 1e-6
+
+
+def test_tax_correction_included_in_total():
+    ev = {
+        "timestamp": "2026-12-18T10:00:00.000+0000",
+        "title": "Steuerkorrektur",
+        "eventType": "SSP_TAX_CORRECTION",
+        "amount": {"currency": "EUR", "value": 288.43, "fractionDigits": 2},
+    }
+    t = parse(ev)
+    assert t["side"] == "tax"
+    realized, per_sale, warnings = cv.avg_realized([t], year=2026)
+    assert not warnings
+    assert per_sale == []
+    assert abs(realized - 288.43) < 1e-6
+    realized, _, _, tax_corrections = cv.avg_realized_detailed([t], year=2026)
+    assert abs(realized - 288.43) < 1e-6
+    assert abs(tax_corrections - 288.43) < 1e-6
+
+
+def test_tiny_sell_uses_nested_gross_proceeds():
+    buy = parse(make_event("buy", isin="US0000000013", shares=10, price=10, fee=0, dt="2025-01-01T00:00:00.000+0000"))
+    sell = parse(make_event("sell", isin="US0000000013", shares=10, price=0.001, fee=1, dt="2025-02-01T00:00:00.000+0000"))
+    assert abs(sell["total"] + 0.99) < 1e-6
+    realized, per_sale, warnings = cv.avg_realized([buy, sell], year=2025)
+    assert not warnings
+    assert abs(per_sale[0]["proceeds"] - 0.01) < 1e-6
+    assert abs(realized - (0.01 - 100.0)) < 1e-6
