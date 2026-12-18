@@ -2,6 +2,8 @@
 
 Kleines Script, das aus dem Trade-Republic-Timeline-Export (`all_events.json`) die realisierten Gewinne/Verluste nach österreichischer Logik (gleitender Durchschnittspreis, ein gemeinsamer Topf) berechnet.
 
+Dieses Projekt basiert auf [technischer-walzer/tr_verlustausgleichsstopf](https://github.com/technischer-walzer/tr_verlustausgleichsstopf) mit Fehlerbehebungen und Ergänzungen.
+
 ## Was es tut
 
 - Liest ausgeführte Käufe/Verkäufe, Sparpläne, Saveback-Käufe, Tilgungen und Steuerkorrekturen aus `all_events.json` (von `pytr dl_docs`).
