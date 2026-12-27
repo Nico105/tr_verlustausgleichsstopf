@@ -1,6 +1,8 @@
 # AGENTS.md
 
 Hilfreiche Hinweise für Coding-Agents, die an diesem Projekt arbeiten.
+Die Nutzeranleitung steht in `README.md`; diese Datei enthält Regeln, Tests und
+Entwicklungsdetails für Coding-Agents.
 
 ## Worum geht es?
 
@@ -19,6 +21,11 @@ Wichtig:
   des Zertifikats.
 - Steuerkorrekturen (`SSP_TAX_CORRECTION`) werden separat gesammelt und in der
   Gesamtsumme berücksichtigt. Sie sind keine Wertpapier-Verkäufe.
+- Dividenden (`SSP_CORPORATE_ACTION_CASH` mit Untertitel `Bardividende`) und
+  ausschüttungsgleiche Erträge (`SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT`)
+  werden als `side='dividend'` gelesen. Ausstehende Steuerkorrekturen werden
+  geschätzt, wenn der Wertpapiertopf im Minus ist und noch keine passende
+  dividendenbezogene Steuerkorrektur gebucht wurde.
 - Stornierte, abgelaufene, abgelehnte oder nicht ausgeführte Orders werden ignoriert.
 
 ## Datenfallstricke aus dem echten Export
@@ -28,19 +35,40 @@ Trade Republic hat die Event-Strukturen mehrfach geändert:
 - `TRADING_TRADE_EXECUTED`: normale Käufe/Verkäufe.
 - `TRADING_SAVINGSPLAN_EXECUTED` (`Sparplan ausgeführt`) und `SAVEBACK_AGGREGATE`
   (`Saveback`) sind Käufe, auch wenn im Untertitel kein „Kauf“ steht.
+- `TRADING_SAVINGSPLAN_EXECUTED` kann in `Transaktion` zusätzlich ein
+  verschachteltes `action.payload` mit `Aktienkurs`, `Aktien` und `Summe`
+  enthalten.
 - `SSP_CORPORATE_ACTION_CASH*` mit Untertitel `Tilgung`: Wert wird aus
-  `Bruttoertrag` gelesen, Stückzahl aus `Aktien entfernt`.
+  `Bruttoertrag` gelesen, Stückzahl aus `Aktien entfernt`. Die Daten stehen in
+  getrennten Tabellen `Übersicht` (`Aktien entfernt`) und `Geschäft`
+  (`Bruttoertrag`, `Steuer`, `Gesamt`).
 - Bei Tilgungen ist die ISIN im Details-Header-Icon (`logos/<ISIN>/v2`) zu finden.
   Das Top-Level-Icon/Avatar zeigt oft die Underlying-Aktie und ist falsch.
+- Bardividenden gibt es in zwei Layouts: älter mit Tabellen `Übersicht`/`Geschäft`,
+  Zeile `Steuer` und Header-Icon als Dict (`{"asset": "logos/<ISIN>/v2"}`) sowie
+  neuer mit `Überblick`/`Transaktion`, Zeile `Steuern` und Header-Icon als String
+  (`logos/<ISIN>/v2`). Beide Varianten werden geparst.
 - Zahlenformate sind gemischt: deutsche Transaktionen (z. B. `1.000 × 12,34 €`)
   und englische Werte (z. B. `0.123456 x 9,99 €`, `123.000000`).
 - Der äußere `Summe`-Wert ist netto. Bei Mini-Verkäufen mit Gebühr größer als
   Erlös kann er irreführend sein; dann den Bruttowert aus der verschachtelten
-  Transaktionstabelle (`shares × price`) verwenden.
+  `Summe` in `Transaktion.action.payload` verwenden. Der Parser liest dort den
+  hinterlegten Betrag und berechnet ihn nicht selbst aus `shares × price`.
 - Steuerkorrektur-Events können positive Rückerstattungen sein und stehen
   zeitlich nach der zugehörigen Buchung.
 
 ## Befehle
+
+Die langen Befehle sind in `tr.py` hinterlegt; die Kurzbefehle sind:
+
+```bash
+python tr.py login          # Login mit --v2, speichert in .pytr/ im Projekt
+python tr.py export         # Timeline/Events nach tr_export/ exportieren
+python tr.py calc --year 2026
+python tr.py calc --year 2026 --list
+```
+
+Direkt ohne Kurzbefehl:
 
 ```bash
 # Standardausgabe: Summen + ausgerichtete Verkaufs-/Tilgungstabelle
@@ -60,16 +88,44 @@ uv run ruff format --check .
 uv run pyright
 ```
 
-Der normale Lauf schreibt `verlusttopf_<year>_sales.csv` mit Verkäufen und
-Tilgungen (ohne Steuerkorrekturen).
+Die langen pytr-Befehle in `tr.py` sind:
+
+```bash
+uvx --from git+https://github.com/pytr-org/pytr.git pytr login --store_credentials --v2
+uvx --from git+https://github.com/pytr-org/pytr.git pytr dl_docs tr_export --export-transactions --export-format csv --v2
+```
+
+`--v2` bestätigt den Login in der Trade-Republic-App; Playwright bzw. ein
+WAF-Token sind nicht nötig. VS Code nutzt über `.vscode/settings.json`
+automatisch die `.venv`-Umgebung mit `pytest` und den Tests.
+
+Der normale Lauf schreibt `CSV/verlusttopf_<year>_sales.csv` mit Verkäufen und
+Tilgungen (ohne Steuerkorrekturen); der Ordner `CSV/` wird automatisch erstellt.
+Zugangsdaten und Cookies von `tr.py` liegen in `.pytr/` im Projektordner
+(gitignored), nicht in `~/.pytr/`.
 
 ## Tests und Datenschutz
 
-- Die Unit-Tests in `tests/test_avg_cost.py` verwenden **synthetische** Beispiel-Events
-  und lesen nicht `tr_export/`. Dadurch bleiben echte private Daten aus dem Repo.
-- `tr_export/` ist gitignored und enthält sensible Exporte/PDFs. Nichts daraus in
-  Code, Tests oder Commits kopieren.
-- Neue Event-Typen oder Parser-Änderungen mit synthetischen Events absichern.
+- Standardmäßig verwenden alle Tests in `tests/` ausschließlich **anonymisierte oder
+  synthetische** Daten. Die gemeinsame Fixture liegt in
+  `tests/data/anonymized_test_data.json` und wird über `tests/conftest.py`
+  (`anonymized_test_data`) geladen. Die Datei hat die Bereiche `events`
+  (Event-Vorlagen) und `tax_report_text` (mehrzeiliger Report-Auszug). Sie enthält
+  realistische Event-Strukturen (inkl. älterer/neuerer Dividenden-Vorlage,
+  verschachteltem Sparplan-Payload und getrennten Tilgungs-Tabellen) sowie einen
+  anonymisierten Steuerreport-Auszug, aber keine echten ISINs, Namen, Beträge,
+  Daten, IDs oder URLs.
+- Neue Event-Typen oder Parser-Änderungen mit anonymisierten Events in der Fixture
+  oder mit synthetischen Events absichern. Keine echten Werte aus `tr_export/` in
+  Fixture, Code, Tests, Kommentare oder Doku übernehmen.
+- `tr_export/` ist gitignored und enthält sensible Exporte/PDFs. Reale Werte nur
+  lokal zur Analyse nutzen. Der einzige Test, der lokal echte Dateien liest, ist
+  der opt-in Steuerreport-Abgleich, der im Testcode über
+  `RUN_LOCAL_TAX_REPORT_CHECK = True` (Kommentar darüber) aktiviert wird; er liest
+  nur zur Laufzeit und schreibt keine Werte ins Repo.
+- Alte Commits bzw. die Remote-Historie können noch echte Daten aus früheren
+  Testversionen enthalten. History-Rewrite/Force-Push nur nach ausdrücklicher
+  Zustimmung des Nutzers.
 
 ## Validierung mit altem Steuerreport (wenn verfügbar)
 
@@ -105,16 +161,25 @@ kleine Rundungsdifferenzen sind normal. Steuerkorrekturen sind nicht Teil der
 offiziellen Einkünfte und werden in der Wertpapier-Summe nicht enthalten; das ist
 so gewollt. Andere Exporte oder Steuerreports können abweichende Werte haben.
 
-Zusätzlich gibt es `tests/test_tax_report_validation.py`: Der Test läuft für
-jeden lokal gefundenen Jahres-Steuerreport unter
-`tr_export/Misc/Steuerbericht/*.pdf` (Jahr aus dem Dateinamen, z. B.
-`Steuerbericht 2025`). Fehlen `tr_export/all_events.json` oder Reports, wird er übersprungen. Die PDFs
-werden mit der Dev-Abhängigkeit `pdfplumber` gelesen; `pdftotext` wird nicht
-benötigt. Er liest aus jedem Report den Saldo und die Dividenden, bildet daraus
-die Netto-Kapitalgewinne und vergleicht sie mit der Berechnung des jeweiligen
-Jahres (Toleranz 0,5 EUR). Der Test erkennt nur das
-bekannte Report-Layout; fehlt das Layout in einem vorhandenen PDF, schlägt er mit
-einer klaren Meldung fehl, statt still zu überspringen.
+Zusätzlich gibt es `tests/test_tax_report_validation.py`: Standardmäßig testet er
+den Parser gegen den anonymisierten Report-Auszug in
+`tests/data/anonymized_test_data.json` (mit umgebrochenen Labels und mehreren
+KZ-862-Abschnitten). Der Abgleich mit echten lokalen Reports ist opt-in und wird
+im Testcode über die Konstante `RUN_LOCAL_TAX_REPORT_CHECK = True` (Kommentar
+darüber) aktiviert. Dann wird jeder
+lokal gefundene Jahres-Steuerreport unter `tr_export/Misc/Steuerbericht/*.pdf`
+(Jahr aus dem Dateinamen, z. B. `Steuerbericht 2025`) gegen
+`tr_export/all_events.json` geprüft. Fehlen Export oder Reports, wird der lokale
+Check übersprungen. Die PDFs werden mit der Dev-Abhängigkeit `pdfplumber`
+gelesen; `pdftotext` wird nicht benötigt. Der lokale Check liest aus jedem Report
+den Saldo und die Dividenden, bildet daraus die Netto-Kapitalgewinne und
+vergleicht sie mit der Berechnung des jeweiligen Jahres (Toleranz 0,5 EUR). Die
+Toleranz ist nötig, weil Trade Republic die Beträge im Report auf Cent rundet,
+während die Berechnung mit ungerundeten Durchschnittskosten weiterrechnet; die
+Rundungen summieren sich über mehrere Verkäufe. Größere Abweichungen lassen den
+Test fehlschlagen. Der Parser erkennt nur das bekannte Report-Layout; fehlt das
+Layout in einem vorhandenen PDF, schlägt der lokale Check mit einer klaren
+Meldung fehl, statt still zu überspringen.
 
 Die CLI-Ausgabe enthält export-spezifische Beträge. In dieser Datei werden keine
 konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
@@ -128,6 +193,21 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
 - `avg_realized_detailed(..., include_tax_entries=False)` liefert 4 Werte
   `(realized_total, entries, warnings, tax_corrections)`; mit `True` enthält
   `entries` zusätzlich Steuerkorrekturen (`kind='tax'`) chronologisch.
+- `estimate_pending_tax_corrections(trades, year)` liefert
+  `(estimated_total, entries)` für noch nicht gebuchte Dividenden-Steuerkorrekturen
+  (`kind='tax_estimate'`), wenn der Wertpapiertopf negativ ist. Die Schätzung ist
+  durch den verfügbaren Verlusttopf begrenzt und wird nur in der CLI-Gesamtrechnung
+  ergänzt; die Buchungsfunktionen bleiben unverändert.
+- Steuerkorrekturen werden gegen einbehaltene Verkaufsteuern abgeglichen (einzeln,
+  gebündelt oder teilweise), damit Verkaufs-Erstattungen keine offenen
+  Dividenden-Schätzungen unterdrücken.
+- `parse_trade_event` liefert für versteuerte Dividenden/Ausschüttungen
+  `side='dividend'` mit `net`, `tax`, `isin` und `event_type`; `load_trades` nimmt
+  diese Records auf. Aktuell werden US-Dividenden mit 12,5 % des Bruttoertrags
+  (österreichische KESt nach 15 % US-Quellensteuer) geschätzt, Ausschüttungen mit
+  der vollen einbehaltenen Steuer.
+- `tr.py` ist der Einstieg für die Kurzbefehle; er patcht `pytr` auf `.pytr/` im
+  Projektordner und nutzt `--v2` für Login und Export.
 - Tabellen werden über `print_table()` mit festen Spaltenbreiten und
   ausgerichteten `|`-Trennzeichen ausgegeben.
 - Zahlen in Konsole und CSV nutzen Dezimalkomma (`format_number`,
@@ -140,5 +220,7 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   in der uv-Gruppe `dev`.
 - Bei Änderungen: `uv run pytest -q`, `uv run ruff check .`,
   `uv run ruff format --check .`, `uv run pyright` und CLI-Läufe prüfen; falls
-  alte Steuerreports lokal vorhanden sind, die Gegenprobe gegen alle vorhandenen
-  Jahresreports mitlaufen lassen.
+  alte Steuerreports lokal vorhanden sind, die Gegenprobe optional aktivieren
+  (`RUN_LOCAL_TAX_REPORT_CHECK = True` im Testcode), `uv run pytest -q
+  tests/test_tax_report_validation.py` ausführen und danach wieder auf `False`
+  stellen.

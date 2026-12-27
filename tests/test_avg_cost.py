@@ -88,22 +88,19 @@ def parse_ok(ev: Any) -> dict[str, Any]:
     return result
 
 
-def test_parse_basic_buy_sell():
-    buy = parse_ok(make_event("buy", isin="US0000000001", shares=10, price=100, fee=1))
-    sell = parse_ok(
-        make_event(
-            "sell",
-            isin="US0000000001",
-            shares=4,
-            price=150,
-            fee=1,
-            dt="2025-02-01T10:00:00.000+0000",
-        )
-    )
+def test_parse_basic_buy_sell(anonymized_test_data):
+    events = anonymized_test_data["events"]
+    buy = parse_ok(events["trade_buy"])
+    sell = parse_ok(events["trade_sell"])
     assert buy["side"] == "buy"
     assert sell["side"] == "sell"
-    assert abs(buy["total"] + 1001.0) < 1e-6  # buy totals stored negative
-    assert abs(sell["total"] - 599.0) < 1e-6  # sell net after fee
+    assert buy["isin"] == "XX0000000101"
+    assert sell["isin"] == "XX0000000101"
+    assert abs(buy["fee"] - 0.20) < 1e-6
+    assert abs(buy["total"] - 25.20) < 1e-6
+    assert abs(sell["fee"] - 0.20) < 1e-6
+    assert abs(sell["total"] - 17.80) < 1e-6  # net after fee
+    assert abs(sell["gross_total"] - 18.00) < 1e-6  # nested gross proceeds
 
 
 def test_avg_cost_profit():
@@ -465,8 +462,8 @@ def test_parse_shares_german_and_english_formats():
     cases = [
         ("0.641", 0.641),
         ("0,641", 0.641),
-        ("0.014888", 0.014888),
-        ("306.000000", 306.0),
+        ("0.012345", 0.012345),
+        ("42.000000", 42.0),
         ("1.000", 1000.0),
     ]
     for text, expected in cases:
@@ -491,100 +488,66 @@ def test_cancelled_expired_rejected_and_deleted_orders_ignored():
         assert parse(ev) is None
 
 
-def test_savings_plan_and_saveback_buys():
-    sp_ev = make_event(
-        "buy",
-        isin="IE000X59ZHE2",
-        shares=5.527915,
-        price=9.045,
-        fee=0,
-        dt="2026-08-03T08:30:00.000+0000",
-    )
-    sp_ev["eventType"] = "TRADING_SAVINGSPLAN_EXECUTED"
-    sp_ev["subtitle"] = "Sparplan ausgeführt"
-    sp = parse_ok(sp_ev)
+def test_savings_plan_and_saveback_buys(anonymized_test_data):
+    events = anonymized_test_data["events"]
+    sp_event = events["savings_plan"]
+    sp = parse_ok(sp_event)
+    sp_gross = cv.extract_gross_total(sp_event["details"]["sections"])
+    assert sp_gross is not None
+    assert abs(sp_gross - 29.98) < 1e-6
     assert sp["side"] == "buy"
-    assert sp["isin"] == "IE000X59ZHE2"
-    assert abs(sp["shares"] - 5.527915) < 1e-6
+    assert sp["isin"] == "XX0000000102"
+    assert abs(sp["shares"] - 4.123456) < 1e-6
+    assert abs(sp["price"] - 7.27) < 1e-6
+    assert abs(sp["total"] - 30.00) < 1e-6
 
-    sb_ev = make_event(
-        "buy",
-        isin="IE000X59ZHE2",
-        shares=0.12493,
-        price=9.04,
-        fee=0,
-        dt="2026-08-03T14:24:00.000+0000",
-    )
-    sb_ev["eventType"] = "SAVEBACK_AGGREGATE"
-    sb_ev["subtitle"] = "Saveback"
-    for row in sb_ev["details"]["sections"][1]["data"]:
-        if row["title"] == "Summe":
-            row["title"] = "Gesamt"
-    sb = parse_ok(sb_ev)
+    sb = parse_ok(events["saveback"])
     assert sb["side"] == "buy"
-    assert abs(sb["total"] + 1.13) < 1e-6
+    assert sb["isin"] == "XX0000000102"
+    assert abs(sb["shares"] - 0.5) < 1e-6
+    assert abs(sb["total"] - 1.00) < 1e-6
 
 
-def test_tilgung_uses_certificate_isin_and_gross_proceeds():
-    ev = {
-        "timestamp": "2026-01-21T08:00:00.000+0000",
-        "title": "Long 463,49 $",
-        "subtitle": "Tilgung",
-        "status": "EXECUTED",
-        "eventType": "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND",
-        "icon": "logos/US5949181045/v2",
-        "avatar": {"asset": "logos/US5949181045/v2"},
-        "amount": {"currency": "EUR", "value": 0.10, "fractionDigits": 2},
-        "details": {
-            "sections": [
-                {
-                    "type": "header",
-                    "title": "Du hast 0,10 € erhalten",
-                    "data": {"icon": {"asset": "logos/DE000VK2ZJ32/v2"}},
-                },
-                {
-                    "type": "table",
-                    "data": [
-                        {"title": "Event", "detail": {"text": "Tilgung"}},
-                        {"title": "Aktien entfernt", "detail": {"text": "100.000000"}},
-                        {"title": "Bruttoertrag", "detail": {"text": "0,10 €"}},
-                    ],
-                },
-            ]
-        },
-    }
+def test_savings_plan_fallback_reads_nested_transaction_table(anonymized_test_data):
+    ev = json.loads(json.dumps(anonymized_test_data["events"]["savings_plan"]))
+    del ev["details"]["sections"][1]["data"][3]["detail"]["text"]
+    sp = parse_ok(ev)
+    assert sp["side"] == "buy"
+    assert sp["isin"] == "XX0000000102"
+    assert abs(sp["shares"] - 4.123456) < 1e-6
+    assert abs(sp["price"] - 7.27) < 1e-6
+    assert abs(sp["total"] - 29.98) < 1e-6
+
+
+def test_tilgung_uses_certificate_isin_and_gross_proceeds(anonymized_test_data):
+    ev = anonymized_test_data["events"]["tilgung"]
     t = parse_ok(ev)
     assert t["side"] == "sell"
     assert t["redemption"] is True
-    assert t["isin"] == "DE000VK2ZJ32"
-    assert abs(t["shares"] - 100.0) < 1e-6
-    assert abs(t["total"] - 0.10) < 1e-6
+    assert t["isin"] == "XX0000000104"
+    assert abs(t["shares"] - 12.0) < 1e-6
+    assert abs(t["total"] - 7.50) < 1e-6
 
 
-def test_tax_correction_included_in_total():
-    ev = {
-        "timestamp": "2026-12-18T10:00:00.000+0000",
-        "title": "Steuerkorrektur",
-        "eventType": "SSP_TAX_CORRECTION",
-        "amount": {"currency": "EUR", "value": 288.43, "fractionDigits": 2},
-    }
+def test_tax_correction_included_in_total(anonymized_test_data):
+    ev = anonymized_test_data["events"]["tax_correction"]
     t = parse_ok(ev)
     assert t["side"] == "tax"
     realized, per_sale, warnings = cv.avg_realized([t], year=2026)
     assert not warnings
     assert per_sale == []
-    assert abs(realized - 288.43) < 1e-6
+    assert abs(realized - 42.50) < 1e-6
     realized, _, _, tax_corrections = cv.avg_realized_detailed([t], year=2026)
-    assert abs(realized - 288.43) < 1e-6
-    assert abs(tax_corrections - 288.43) < 1e-6
+    assert abs(realized - 42.50) < 1e-6
+    assert abs(tax_corrections - 42.50) < 1e-6
     realized, entries, _, tax_corrections = cv.avg_realized_detailed(
         [t], year=2026, include_tax_entries=True
     )
-    assert abs(realized - 288.43) < 1e-6
-    assert abs(tax_corrections - 288.43) < 1e-6
+    assert abs(realized - 42.50) < 1e-6
+    assert abs(tax_corrections - 42.50) < 1e-6
     assert len(entries) == 1
     assert entries[0]["kind"] == "tax"
-    assert abs(entries[0]["profit"] - 288.43) < 1e-6
+    assert abs(entries[0]["profit"] - 42.50) < 1e-6
 
 
 def test_tiny_sell_uses_nested_gross_proceeds():
@@ -622,7 +585,7 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     sell = make_event(
         "sell", isin="US0000000014", shares=10, price=12, fee=0, dt="2026-02-01T00:00:00.000+0000"
     )
-    sell["title"] = "Long 12,50 $"
+    sell["title"] = "Musterzertifikat 12,50 $"
     tax = {
         "timestamp": "2026-03-01T10:00:00.000+0000",
         "title": "Steuerkorrektur",
@@ -657,11 +620,13 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     pipe_positions = [{i for i, char in enumerate(line) if char == "|"} for line in table_lines]
     assert all(positions == pipe_positions[0] for positions in pipe_positions)
     assert "Steuerkorrektur" in out
-    assert "Long 12,50 $ (US0000000014)" in out  # product label stays original
+    assert "Musterzertifikat 12,50 $ (US0000000014)" in out  # product label stays original
     assert "+20,00" in out
     assert "Gesamt (Verlustausgleich): 25,50 EUR" in out
-    csv_text = (tmp_path / "verlusttopf_2026_sales.csv").read_text(encoding="utf-8")
-    assert "2026-02-01;Long 12,50 $;US0000000014;10;120,00;100,00;20,00" in csv_text
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026_sales.csv"
+    assert csv_path.is_file()
+    csv_text = csv_path.read_text(encoding="utf-8")
+    assert "2026-02-01;Musterzertifikat 12,50 $;US0000000014;10;120,00;100,00;20,00" in csv_text
 
     default_result = subprocess.run(
         [
@@ -681,8 +646,372 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     )
     assert default_result.returncode == 0, default_result.stderr
     default_out = default_result.stdout
-    assert "Long 12,50 $ (US0000000014)" in default_out
+    assert "Musterzertifikat 12,50 $ (US0000000014)" in default_out
     assert "120,00" in default_out
     assert "100,00" in default_out
     assert "+20,00" in default_out
     assert "Gesamt (Verlustausgleich): 25,50 EUR" in default_out
+
+
+def make_dividend_event(
+    *,
+    isin: str = "US0000000020",
+    net: float = 7.25,
+    tax: float = 2.75,
+    dt: str = "2026-02-01T10:00:00.000+0000",
+    title: str = "TESTDIV",
+    event_type: str = "SSP_CORPORATE_ACTION_CASH",
+    subtitle: str = "Bardividende",
+):
+    tax_text = f"{tax:.2f}".replace(".", ",")
+    if event_type == "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT":
+        amount = {"currency": "EUR", "value": -tax, "fractionDigits": 2}
+        rows = [{"title": "Steuer", "detail": {"text": f"-{tax_text} €"}}]
+    else:
+        amount = {"currency": "EUR", "value": net, "fractionDigits": 2}
+        rows = [{"title": "Steuern", "detail": {"text": f"-{tax_text} €"}}]
+    return {
+        "id": "dummy-div",
+        "timestamp": dt,
+        "title": title,
+        "subtitle": subtitle,
+        "status": "EXECUTED",
+        "eventType": event_type,
+        "amount": amount,
+        "details": {
+            "sections": [
+                {"type": "header", "title": "header", "action": {"payload": isin}},
+                {"type": "table", "title": "Übersicht", "data": rows},
+            ]
+        },
+    }
+
+
+def make_tax_correction_event(amount: float, dt: str):
+    return {
+        "timestamp": dt,
+        "title": "Steuerkorrektur",
+        "eventType": "SSP_TAX_CORRECTION",
+        "amount": {"currency": "EUR", "value": amount, "fractionDigits": 2},
+    }
+
+
+def make_loss_pair():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000020",
+            shares=10,
+            price=100,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000020",
+            shares=10,
+            price=90,
+            fee=0,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    return buy, sell
+
+
+def test_dividend_parse_and_pending_tax_estimate():
+    buy, sell = make_loss_pair()
+    div = parse_ok(make_dividend_event())
+    assert div["side"] == "dividend"
+    assert div["isin"] == "US0000000020"
+    assert abs(div["tax"] - 2.75) < 1e-6
+    trades = [buy, sell, div]
+    realized, per_sale, warnings = cv.avg_realized(trades, year=2026)
+    assert not warnings
+    assert len(per_sale) == 1
+    assert abs(realized - (-100.0)) < 1e-6
+    estimated, entries = cv.estimate_pending_tax_corrections(trades, year=2026)
+    assert abs(estimated - 1.25) < 1e-6
+    assert len(entries) == 1
+    assert entries[0]["kind"] == "tax_estimate"
+    assert abs(entries[0]["profit"] - 1.25) < 1e-6
+
+
+def test_anonymized_fixture_dividends_parse_and_estimate(anonymized_test_data):
+    events = anonymized_test_data["events"]
+    div = parse_ok(events["dividend"])
+    assert div["side"] == "dividend"
+    assert div["isin"] == "US0000000105"
+    assert abs(div["net"] - 8.70) < 1e-6
+    assert abs(div["tax"] - 3.30) < 1e-6
+
+    etf = parse_ok(events["dividend_equivalent"])
+    assert etf["side"] == "dividend"
+    assert etf["isin"] == "XX0000000106"
+    assert etf["net"] == 0.0
+    assert abs(etf["tax"] - 12.0) < 1e-6
+
+    legacy = parse_ok(events["dividend_legacy"])
+    assert legacy["side"] == "dividend"
+    assert legacy["isin"] == "US0000000107"
+    assert abs(legacy["net"] - 14.50) < 1e-6
+    assert abs(legacy["tax"] - 5.50) < 1e-6
+
+    loss_buy = parse_ok(
+        make_event(
+            "buy",
+            isin="XX0000000199",
+            shares=10,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    loss_sell = parse_ok(
+        make_event(
+            "sell",
+            isin="XX0000000199",
+            shares=10,
+            price=90,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    estimated, entries = cv.estimate_pending_tax_corrections(
+        [loss_buy, loss_sell, div, etf, legacy], year=2026
+    )
+    assert abs(estimated - 16.00) < 1e-6
+    assert len(entries) == 3
+    assert abs(entries[0]["profit"] - 1.50) < 1e-6
+    assert abs(entries[1]["profit"] - 12.0) < 1e-6
+    assert abs(entries[2]["profit"] - 2.50) < 1e-6
+
+
+def test_no_tax_estimate_when_pot_is_positive():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000020",
+            shares=10,
+            price=100,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000020",
+            shares=10,
+            price=120,
+            fee=0,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    div = parse_ok(make_dividend_event())
+    estimated, entries = cv.estimate_pending_tax_corrections([buy, sell, div], year=2026)
+    assert estimated == 0.0
+    assert entries == []
+
+
+def test_tax_estimate_skips_booked_dividend_correction():
+    buy, sell = make_loss_pair()
+    div1 = parse_ok(make_dividend_event(dt="2026-02-01T10:00:00.000+0000"))
+    correction = parse_ok(make_tax_correction_event(1.25, "2026-02-02T10:00:00.000+0000"))
+    div2 = parse_ok(make_dividend_event(dt="2026-03-01T10:00:00.000+0000"))
+    estimated, entries = cv.estimate_pending_tax_corrections(
+        [buy, sell, div1, correction, div2], year=2026
+    )
+    assert abs(estimated - 1.25) < 1e-6
+    assert len(entries) == 1
+    assert str(entries[0]["date"]) == "2026-03-01"
+
+
+def test_sale_tax_refund_does_not_hide_pending_dividend():
+    buy, _ = make_loss_pair()
+    sell_ev = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "20,00 €"}}
+    )
+    sell = parse_ok(sell_ev)
+    assert abs(sell["tax"] - 20.0) < 1e-6
+    div = parse_ok(make_dividend_event())
+    correction = parse_ok(make_tax_correction_event(20.0, "2026-02-02T10:00:00.000+0000"))
+    estimated, entries = cv.estimate_pending_tax_corrections(
+        [buy, sell, div, correction], year=2026
+    )
+    assert abs(estimated - 1.25) < 1e-6
+    assert len(entries) == 1
+
+
+def test_dividend_equivalent_tax_estimate():
+    buy, sell = make_loss_pair()
+    etf = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST001",
+            net=0.0,
+            tax=8.0,
+            dt="2026-02-01T10:00:00.000+0000",
+            title="TESTETF",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        )
+    )
+    assert etf["side"] == "dividend"
+    assert abs(etf["tax"] - 8.0) < 1e-6
+    estimated, entries = cv.estimate_pending_tax_corrections([buy, sell, etf], year=2026)
+    assert abs(estimated - 8.0) < 1e-6
+    assert len(entries) == 1
+
+
+def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
+    buy = make_event(
+        "buy",
+        isin="US0000000020",
+        shares=10,
+        price=100,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    div = make_dividend_event()
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell, div]), encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    out = result.stdout
+    assert "Steuerkorrektur (geschätzt): TESTDIV (US0000000020)" in out
+    assert "Steuerkorrektur (geschätzt): 1,25 EUR" in out
+    assert "Gesamt (Verlustausgleich): -98,75 EUR" in out
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026_sales.csv"
+    assert csv_path.is_file()
+    csv_text = csv_path.read_text(encoding="utf-8")
+    assert "2026-01-02;TEST;US0000000020;10;900,00;1000,00;-100,00" in csv_text
+    assert "Steuerkorrektur" not in csv_text
+    assert not (tmp_path / "verlusttopf_2026_sales.csv").exists()
+
+    default_result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert default_result.returncode == 0, default_result.stderr
+    assert "Steuerkorrektur (geschätzt): 1,25 EUR" in default_result.stdout
+    assert "Gesamt (Verlustausgleich): -98,75 EUR" in default_result.stdout
+
+
+def test_short_commands_use_project_local_pytr(tmp_path):
+    import tr
+
+    api: Any = __import__("types").SimpleNamespace()
+    account: Any = __import__("types").SimpleNamespace()
+    tr.configure_pytr_paths(api, account, root=tmp_path)
+    assert tmp_path / ".pytr" == api.BASE_DIR
+    assert tmp_path / ".pytr" / "credentials" == api.CREDENTIALS_FILE
+    assert tmp_path / ".pytr" / "cookies.txt" == api.COOKIES_FILE
+    assert tmp_path / ".pytr" == account.BASE_DIR
+    assert tmp_path / ".pytr" / "credentials" == account.CREDENTIALS_FILE
+
+
+def test_tax_estimate_capped_by_available_loss_pot():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000020",
+            shares=10,
+            price=100,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000020",
+            shares=10,
+            price=99,
+            fee=0,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    etf = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST001",
+            net=0.0,
+            tax=100.0,
+            dt="2026-02-01T10:00:00.000+0000",
+            title="TESTETF",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        )
+    )
+    estimated, entries = cv.estimate_pending_tax_corrections([buy, sell, etf], year=2026)
+    assert abs(estimated - 2.75) < 1e-6
+    assert len(entries) == 1
+    assert abs(entries[0]["profit"] - 2.75) < 1e-6
+
+
+def test_partial_sale_tax_refund_does_not_hide_pending_dividend():
+    buy, _ = make_loss_pair()
+    sell_ev = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "20,00 €"}}
+    )
+    sell = parse_ok(sell_ev)
+    div = parse_ok(make_dividend_event())
+    partial = parse_ok(make_tax_correction_event(8.0, "2026-02-02T10:00:00.000+0000"))
+    rest = parse_ok(make_tax_correction_event(12.0, "2026-02-03T10:00:00.000+0000"))
+    estimated, entries = cv.estimate_pending_tax_corrections(
+        [buy, sell, div, partial, rest], year=2026
+    )
+    assert abs(estimated - 1.25) < 1e-6
+    assert len(entries) == 1

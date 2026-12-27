@@ -1,0 +1,671 @@
+{
+  "_note": "Vollständig anonymisierte und synthetische Testdaten. Der Bereich 'events' enthält Event-Vorlagen nach Event-Namen, 'tax_report_text' einen anonymisierten Steuerreport-Auszug mit erhaltenen Zeilenumbrüchen. Alle Namen, ISINs, Beträge, Zeitstempel und IDs sind erfunden; der Aufbau entspricht den Trade-Republic-Vorlagen, enthält aber keine echten Transaktionen.",
+  "events": {
+    "trade_buy": {
+      "id": "fixture-trade-buy",
+      "timestamp": "2026-01-10T10:00:00.000+0000",
+      "title": "Musteraktie AG",
+      "subtitle": "Kauforder",
+      "status": "EXECUTED",
+      "eventType": "TRADING_TRADE_EXECUTED",
+      "amount": {
+        "currency": "EUR",
+        "value": -25.2,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 25,20 € investiert",
+            "action": {
+              "payload": "XX0000000101"
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Kauf",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Asset",
+                "detail": {
+                  "text": "Musteraktie AG"
+                }
+              },
+              {
+                "title": "Transaktion",
+                "detail": {
+                  "text": "5 × 5,00 €",
+                  "action": {
+                    "payload": {
+                      "sections": [
+                        {
+                          "type": "table",
+                          "data": [
+                            {
+                              "title": "Aktienkurs",
+                              "detail": {
+                                "text": "5,00 €"
+                              }
+                            },
+                            {
+                              "title": "Aktien",
+                              "detail": {
+                                "text": "5.000000"
+                              }
+                            },
+                            {
+                              "title": "Summe",
+                              "detail": {
+                                "text": "25,00 €"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "title": "Gebühr",
+                "detail": {
+                  "text": "0,20 €"
+                }
+              },
+              {
+                "title": "Summe",
+                "detail": {
+                  "text": "25,20 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "trade_sell": {
+      "id": "fixture-trade-sell",
+      "timestamp": "2026-01-10T11:00:00.000+0000",
+      "title": "Musteraktie AG",
+      "subtitle": "Verkaufsorder",
+      "status": "EXECUTED",
+      "eventType": "TRADING_TRADE_EXECUTED",
+      "amount": {
+        "currency": "EUR",
+        "value": 17.8,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 17,80 € erhalten",
+            "action": {
+              "payload": "XX0000000101"
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Verkaufen",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Asset",
+                "detail": {
+                  "text": "Musteraktie AG"
+                }
+              },
+              {
+                "title": "Transaktion",
+                "detail": {
+                  "text": "3 × 6,00 €",
+                  "action": {
+                    "payload": {
+                      "sections": [
+                        {
+                          "type": "table",
+                          "data": [
+                            {
+                              "title": "Aktienkurs",
+                              "detail": {
+                                "text": "6,00 €"
+                              }
+                            },
+                            {
+                              "title": "Aktien",
+                              "detail": {
+                                "text": "3.000000"
+                              }
+                            },
+                            {
+                              "title": "Summe",
+                              "detail": {
+                                "text": "18,00 €"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "title": "Gebühr",
+                "detail": {
+                  "text": "0,20 €"
+                }
+              },
+              {
+                "title": "Summe",
+                "detail": {
+                  "text": "17,80 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "savings_plan": {
+      "id": "fixture-savings-plan",
+      "timestamp": "2026-01-11T10:00:00.000+0000",
+      "title": "Testfonds (Acc)",
+      "subtitle": "Sparplan ausgeführt",
+      "status": "EXECUTED",
+      "eventType": "TRADING_SAVINGSPLAN_EXECUTED",
+      "amount": {
+        "currency": "EUR",
+        "value": -30.0,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 30,00 € gespart",
+            "action": {
+              "payload": "XX0000000102"
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Sparplan",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Zahlung",
+                "detail": {
+                  "text": "Cash"
+                }
+              },
+              {
+                "title": "Asset",
+                "detail": {
+                  "text": "Testfonds (Acc)"
+                }
+              },
+              {
+                "title": "Transaktion",
+                "detail": {
+                  "text": "4.123456 × 7,27 €",
+                  "action": {
+                    "payload": {
+                      "sections": [
+                        {
+                          "type": "table",
+                          "title": "Transaktion",
+                          "data": []
+                        },
+                        {
+                          "type": "table",
+                          "data": [
+                            {
+                              "title": "Aktienkurs",
+                              "detail": {
+                                "text": "7,27 €"
+                              }
+                            },
+                            {
+                              "title": "Aktien",
+                              "detail": {
+                                "text": "4.123456"
+                              }
+                            },
+                            {
+                              "title": "Summe",
+                              "detail": {
+                                "text": "29,98 €"
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "title": "Gebühr",
+                "detail": {
+                  "text": "Kostenlos"
+                }
+              },
+              {
+                "title": "Summe",
+                "detail": {
+                  "text": "30,00 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "saveback": {
+      "id": "fixture-saveback",
+      "timestamp": "2026-01-12T10:00:00.000+0000",
+      "title": "Testfonds (Acc)",
+      "subtitle": "Saveback",
+      "status": "EXECUTED",
+      "eventType": "SAVEBACK_AGGREGATE",
+      "amount": {
+        "currency": "EUR",
+        "value": -1.0,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 1,00 € erhalten",
+            "action": {
+              "payload": "XX0000000102"
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Saveback",
+                "detail": {
+                  "text": "Abgeschlossen"
+                }
+              },
+              {
+                "title": "Asset",
+                "detail": {
+                  "text": "Testfonds (Acc)"
+                }
+              },
+              {
+                "title": "Transaktion",
+                "detail": {
+                  "text": "0.5 x 2,00 €"
+                }
+              },
+              {
+                "title": "Gebühr",
+                "detail": {
+                  "text": "Kostenlos"
+                }
+              },
+              {
+                "title": "Gesamt",
+                "detail": {
+                  "text": "1,00 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "tilgung": {
+      "id": "fixture-tilgung",
+      "timestamp": "2026-01-13T10:00:00.000+0000",
+      "title": "Musterzertifikat 7,50 €",
+      "subtitle": "Tilgung",
+      "status": "EXECUTED",
+      "eventType": "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND",
+      "icon": "logos/XX0000000103/v2",
+      "avatar": {
+        "asset": "logos/XX0000000103/v2"
+      },
+      "amount": {
+        "currency": "EUR",
+        "value": 7.5,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 7,50 € erhalten",
+            "data": {
+              "icon": {
+                "asset": "logos/XX0000000104/v2"
+              }
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Status",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Event",
+                "detail": {
+                  "text": "Tilgung"
+                }
+              },
+              {
+                "title": "Wertpapier",
+                "detail": {
+                  "text": "Musterzertifikat 7,50 €"
+                }
+              },
+              {
+                "title": "Aktien entfernt",
+                "detail": {
+                  "text": "12.000000"
+                }
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "title": "Geschäft",
+            "data": [
+              {
+                "title": "Bruttoertrag",
+                "detail": {
+                  "text": "7,50 €"
+                }
+              },
+              {
+                "title": "Steuer",
+                "detail": {
+                  "text": "0,00 €"
+                }
+              },
+              {
+                "title": "Gesamt",
+                "detail": {
+                  "text": "7,50 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "tax_correction": {
+      "id": "fixture-tax-correction",
+      "timestamp": "2026-01-14T10:00:00.000+0000",
+      "title": "Steuerkorrektur",
+      "status": "EXECUTED",
+      "eventType": "SSP_TAX_CORRECTION",
+      "amount": {
+        "currency": "EUR",
+        "value": 42.5,
+        "fractionDigits": 2
+      }
+    },
+    "dividend": {
+      "id": "fixture-dividend",
+      "timestamp": "2026-01-15T10:00:00.000+0000",
+      "title": "Musterdividende AG",
+      "subtitle": "Bardividende",
+      "status": "EXECUTED",
+      "eventType": "SSP_CORPORATE_ACTION_CASH",
+      "icon": "logos/US0000000105/v2",
+      "avatar": {
+        "asset": "logos/US0000000105/v2"
+      },
+      "amount": {
+        "currency": "EUR",
+        "value": 8.7,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 8,70 € erhalten",
+            "data": {
+              "status": "executed",
+              "icon": "logos/US0000000105/v2"
+            }
+          },
+          {
+            "type": "table",
+            "title": "Überblick",
+            "data": [
+              {
+                "title": "Status",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Ereignis",
+                "detail": {
+                  "text": "Bardividende"
+                }
+              },
+              {
+                "title": "Vermögenswert",
+                "detail": {
+                  "text": "Musterdividende AG"
+                }
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "title": "Transaktion",
+            "data": [
+              {
+                "title": "Aktien",
+                "detail": {
+                  "text": "10.000000"
+                }
+              },
+              {
+                "title": "Dividende je Aktie",
+                "detail": {
+                  "text": "1,20 €"
+                }
+              },
+              {
+                "title": "Steuern",
+                "detail": {
+                  "text": "-3,30 €"
+                }
+              },
+              {
+                "title": "Summe",
+                "detail": {
+                  "text": "8,70 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "dividend_legacy": {
+      "id": "fixture-dividend-legacy",
+      "timestamp": "2026-01-17T10:00:00.000+0000",
+      "title": "Musterdividende Alt AG",
+      "subtitle": "Bardividende",
+      "status": "EXECUTED",
+      "eventType": "SSP_CORPORATE_ACTION_CASH",
+      "icon": "logos/US0000000107/v2",
+      "avatar": {
+        "asset": "logos/US0000000107/v2"
+      },
+      "amount": {
+        "currency": "EUR",
+        "value": 14.5,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 14,50 € erhalten",
+            "data": {
+              "status": "executed",
+              "icon": {
+                "asset": "logos/US0000000107/v2",
+                "badge": null
+              }
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Status",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Event",
+                "detail": {
+                  "text": "Bardividende"
+                }
+              },
+              {
+                "title": "Wertpapier",
+                "detail": {
+                  "text": "Musterdividende Alt AG"
+                }
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "title": "Geschäft",
+            "data": [
+              {
+                "title": "Aktien",
+                "detail": {
+                  "text": "20.000000"
+                }
+              },
+              {
+                "title": "Dividende pro Aktie",
+                "detail": {
+                  "text": "1,00 €"
+                }
+              },
+              {
+                "title": "Steuer",
+                "detail": {
+                  "text": "-5,50 €"
+                }
+              },
+              {
+                "title": "Gesamt",
+                "detail": {
+                  "text": "14,50 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "dividend_equivalent": {
+      "id": "fixture-dividend-equivalent",
+      "timestamp": "2026-01-16T10:00:00.000+0000",
+      "title": "Testfonds (Acc)",
+      "subtitle": "Ausschüttung / Ausschüttungsgleicher Ertrag",
+      "status": "EXECUTED",
+      "eventType": "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+      "icon": "logos/XX0000000106/v2",
+      "avatar": {
+        "asset": "logos/XX0000000106/v2"
+      },
+      "amount": {
+        "currency": "EUR",
+        "value": -12.0,
+        "fractionDigits": 2
+      },
+      "details": {
+        "sections": [
+          {
+            "type": "header",
+            "title": "Du hast 12,00 € bezahlt",
+            "data": {
+              "status": "executed",
+              "icon": {
+                "asset": "logos/XX0000000106/v2",
+                "badge": null
+              }
+            }
+          },
+          {
+            "type": "table",
+            "title": "Übersicht",
+            "data": [
+              {
+                "title": "Status",
+                "detail": {
+                  "text": "Ausgeführt"
+                }
+              },
+              {
+                "title": "Wertpapier",
+                "detail": {
+                  "text": "Testfonds (Acc)"
+                }
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "title": "Geschäft",
+            "data": [
+              {
+                "title": "Steuer",
+                "detail": {
+                  "text": "-12,00 €"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "tax_report_text": "denen ein automatischer Verlustausgleich gemäß § 93 Abs. 6 EStG 1988 zulässig ist\nEinkünfte aus der Überlassung von\nKapitalvermögen\nkeine ausländische Quellensteuer\nHöhe der Einkünfte\n40,00\n(Kennzahl 862)\nEinkünfte aus der Überlassung von\nKapitalvermögen\nauf die ausländische Quellensteuer\nHöhe der Einkünfte\n35,00\n(Kennzahl 862)\nSaldo 1.234,56 0,00 0,00\nEinkünfte aus der Überlassung von\nKapitalvermögen\nQuellensteuer anrechenbar ist\nHöhe der Einkünfte\n99,99\n(Kennzahl 862)\nEinkünfte aus der Überlassung von\nKapitalvermögen\nauf die ausländische Quellensteuer\nHöhe der Einkünfte\n88,88\n(Kennzahl 862)\nSaldo 555,55 0,00 0,00\n"
+}

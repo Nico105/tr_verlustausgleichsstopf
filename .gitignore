@@ -8,11 +8,13 @@ all_events.json
 account_transactions.csv
 output.csv
 verlusttopf_*_sales.csv
+CSV/
 timeline/
 *.pdf
 *.csv
 *.json
 !.vscode/settings.json
+!tests/data/anonymized_test_data.json
 
 # env / cache
 __pycache__/

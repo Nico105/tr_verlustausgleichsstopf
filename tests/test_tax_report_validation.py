@@ -1,17 +1,28 @@
-"""Optional integration checks against all available local yearly TR tax reports.
+"""Tests for tax report parsing and an optional local integration check.
 
-This test uses local files under ``tr_export/`` (gitignored): the export
-``all_events.json`` and every yearly report under
-``tr_export/Misc/Steuerbericht/*.pdf`` whose filename contains a report year
-(e.g. "Steuerbericht 2025"). Each report is checked against the calculation for
-its year. If the export or reports are missing, the integration test is skipped
-so the normal unit test suite stays fully synthetic and portable. PDFs are read
-with the Python library ``pdfplumber`` (a dev dependency).
+The default tests use only the anonymized report excerpt in
+``tests/data/anonymized_test_data.json`` and synthetic failure cases, so the
+normal unit test suite stays fully synthetic and portable.
 
-Report values are read from each PDF by labels/layout; no report amounts are
-hardcoded here. If a PDF has an unknown layout, the test fails with a clear
-message instead of silently skipping.
+The integration check against real local yearly TR tax reports is opt-in and
+is enabled in the test code by setting ``RUN_LOCAL_TAX_REPORT_CHECK = True``
+under the comment. It then reads
+tr_export/all_events.json and every yearly report under
+tr_export/Misc/Steuerbericht/*.pdf (all gitignored) and checks each report
+against the calculation for its year. Missing files skip the local check. PDFs
+are read with the Python library ``pdfplumber`` (a dev dependency).
+
+Report values are read by labels/layout; no real report amounts are hardcoded
+here. If a PDF has an unknown layout, the local check fails with a clear message
+instead of silently skipping.
 """
+
+# Die Konstante steht bewusst vor den Imports (daher E402 für diese Datei deaktiviert).
+# ruff: noqa: E402
+
+# Optionalen Abgleich mit echten lokalen Steuerreports hier aktivieren:
+# True setzen, um alle lokal gefundenen Jahresreports zu prüfen.
+RUN_LOCAL_TAX_REPORT_CHECK = False
 
 import re
 import sys
@@ -26,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import compute_avg_cost as cv  # noqa: E402
+import compute_avg_cost as cv
 
 GERMAN_AMOUNT_RE = re.compile(r"-?\d[\d.]*,\d{2}")
 
@@ -62,23 +73,6 @@ def _find_tax_reports(report_dir: Path | None = None) -> list[tuple[int, Path]]:
         names = ", ".join(report.name for report in unknown)
         raise ValueError(f"Steuerreport-Jahr nicht erkannt für: {names}")
     return sorted(reports, key=lambda item: (item[0], item[1].name))
-
-
-TAX_REPORTS = _find_tax_reports()
-if TAX_REPORTS:
-    TAX_REPORT_PARAMS = [
-        pytest.param(report_year, report_path, id=f"report-{report_year}")
-        for report_year, report_path in TAX_REPORTS
-    ]
-else:
-    TAX_REPORT_PARAMS = [
-        pytest.param(
-            None,
-            None,
-            id="keine-lokalen-steuerreports",
-            marks=pytest.mark.skip(reason="Keine lokalen Steuerreports gefunden"),
-        )
-    ]
 
 
 def _pdf_to_text(report_path: Path) -> str:
@@ -232,31 +226,43 @@ def test_pdf_to_text_fails_clearly_on_unreadable_pdf(tmp_path):
         _pdf_to_text(broken_pdf)
 
 
-@pytest.mark.parametrize("report_year, report_path", TAX_REPORT_PARAMS)
-def test_available_tax_reports_match(report_year: int, report_path: Path | None):
-    assert report_path is not None
+def test_report_parser_reads_anonymized_layout(anonymized_test_data):
+    report_text = anonymized_test_data["tax_report_text"]
+    assert abs(_extract_main_section_saldo(report_text) - 1234.56) < 1e-6
+    assert abs(_extract_main_section_dividends(report_text) - 75.00) < 1e-6
+
+
+@pytest.mark.skipif(
+    not RUN_LOCAL_TAX_REPORT_CHECK,
+    reason="Lokaler Steuerreport-Check ist deaktiviert (RUN_LOCAL_TAX_REPORT_CHECK im Testcode aktivieren)",
+)
+def test_available_tax_reports_match():
+    reports = _find_tax_reports()
+    if not reports:
+        pytest.skip("Keine lokalen Steuerreports gefunden")
     events_path = ROOT / "tr_export" / "all_events.json"
     if not events_path.exists():
         pytest.skip("Lokaler Export all_events.json nicht vorhanden")
 
-    try:
-        report_text = _pdf_to_text(report_path)
-    except ValueError as exc:
-        raise AssertionError(str(exc)) from exc
-    try:
-        saldo = _extract_main_section_saldo(report_text)
-        dividends = _extract_main_section_dividends(report_text)
-    except ValueError as exc:
-        raise AssertionError(f"{exc} (Datei: {report_path.name})") from exc
-
-    # The report Saldo includes dividends; subtract them to get net capital gains.
-    report_net_gains = saldo - dividends
-
     trades = cv.load_trades(events_path)
-    _, sales_entries, warnings = cv.avg_realized(trades, year=report_year)
-    computed = sum(entry["profit"] for entry in sales_entries)
-    assert not [w for w in warnings if "Bestand" in w], f"Bestandslücke im {report_year}-Export"
-    # Allow small rounding differences between TR's report and our calculation.
-    assert abs(computed - report_net_gains) < 0.5, (
-        f"{report_year} berechnet {computed:.2f} EUR, Steuerreport {report_net_gains:.2f} EUR"
-    )
+    for report_year, report_path in reports:
+        try:
+            report_text = _pdf_to_text(report_path)
+        except ValueError as exc:
+            raise AssertionError(str(exc)) from exc
+        try:
+            saldo = _extract_main_section_saldo(report_text)
+            dividends = _extract_main_section_dividends(report_text)
+        except ValueError as exc:
+            raise AssertionError(f"{exc} (Datei: {report_path.name})") from exc
+
+        # The report Saldo includes dividends; subtract them to get net capital gains.
+        report_net_gains = saldo - dividends
+
+        _, sales_entries, warnings = cv.avg_realized(trades, year=report_year)
+        computed = sum(entry["profit"] for entry in sales_entries)
+        assert not [w for w in warnings if "Bestand" in w], f"Bestandslücke im {report_year}-Export"
+        # Allow small rounding differences between TR's report and our calculation.
+        assert abs(computed - report_net_gains) < 0.5, (
+            f"{report_year} berechnet {computed:.2f} EUR, Steuerreport {report_net_gains:.2f} EUR"
+        )

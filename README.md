@@ -1,74 +1,79 @@
-# TR KESt-Rechner (gleitender Durchschnitt, Österreich)
+﻿# TR KESt-Rechner
 
-Kleines Script, das aus dem Trade-Republic-Timeline-Export (`all_events.json`) die realisierten Gewinne/Verluste nach österreichischer Logik (gleitender Durchschnittspreis, ein gemeinsamer Topf) berechnet.
+CLI zur Berechnung realisierter Gewinne und Verluste aus einem Trade-Republic-Timeline-Export (`all_events.json`) für ein Steuerjahr nach österreichischer Logik: gleitende Durchschnittskosten pro ISIN, ein gemeinsamer Topf mit 27,5 % KESt, Vernachlässigung von Gebühren sowie Schätzung ausstehender Dividenden-Steuerkorrekturen.
 
 Dieses Projekt basiert auf [technischer-walzer/tr_verlustausgleichsstopf](https://github.com/technischer-walzer/tr_verlustausgleichsstopf) mit Fehlerbehebungen und Ergänzungen.
 
-## Was es tut
+## Schnellstart
 
-- Liest ausgeführte Käufe/Verkäufe, Sparpläne, Saveback-Käufe, Tilgungen und Steuerkorrekturen aus `all_events.json` (von `pytr dl_docs`).
-- Durchschnittskosten pro ISIN (gleitender Durchschnitt), ein gemeinsamer Topf für alle Wertpapiere.
-- Schreibt Detail-CSV `verlusttopf_<year>_sales.csv` mit Erlös, Kostenbasis, PnL (Dezimalkomma; Produktnamen bleiben unverändert).
-- CLI-Option `--list` (oder `--all`): zeigt alle für den Topf gezählten Buchungen inkl. Steuerkorrekturen als Tabelle `Datum | Produkt/Ereignis | PnL` samt Gesamtrechnung.
-- CLI-Option `--year` (Standard: aktuelles Jahr).
-
-## Voraussetzungen
-
-- Python 3.10+
-- [uv](https://github.com/astral-sh/uv) empfohlen (schnelles `pip`/Runner).
-- Trade-Republic-Zugang für den Export (Cookies werden lokal gespeichert).
-
-## 1) Login bei TR (einmalig, speichert Cookies)
+Voraussetzungen: Python 3.10+, [uv](https://github.com/astral-sh/uv) und ein Trade-Republic-Konto.
 
 ```bash
-uvx --from git+https://github.com/pytr-org/pytr.git pytr login --store_credentials
+python tr.py login          # einmalig: Telefonnummer & PIN eingeben, login mit TR-App bestätigen
+python tr.py export         # Timeline/Events nach tr_export/ laden
+python tr.py calc
 ```
 
-- Phone/PIN eingeben, Code bestätigen. Cookies/credentials landen in `~/.pytr/`.
+`calc` gibt die Zusammenfassung aus und schreibt die Detail-CSV in den Ordner `CSV/`. Ohne `--year` wird das aktuelle Jahr berechnet; mit `--year` ist ein bestimmtes oder älteres Jahr möglich, z. B. `python tr.py calc --year 2025`.
 
-## 2) Timeline + Events exportieren
+Alle Buchungen inklusive Steuerkorrekturen anzeigen:
 
 ```bash
-uvx --from git+https://github.com/pytr-org/pytr.git pytr dl_docs tr_export --export-transactions --export-format csv
+python tr.py calc --list
 ```
 
-Ergebnis im Ordner `tr_export/`: u.a. `all_events.json`, `account_transactions.csv` und die PDFs.
+Befehlshinweise:
 
-## 3) Verlusttopf berechnen
+- `login`: speichert Zugangsdaten und Cookies nur lokal in `.pytr/` (gitignored).
+- `export`: legt `all_events.json`, weitere Exporte und PDFs in `tr_export/` ab (gitignored).
+- `calc`: startet `compute_avg_cost.py` mit `tr_export/all_events.json`.
 
-```bash
-python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026
-```
+## Ausgabe verstehen
 
-Ausgabe auf der Konsole und CSV `verlusttopf_<year>_sales.csv`.
+- **Wertpapiere (Verkäufe/Tilgungen):** realisierter Gewinn/Verlust nach gleitendem Durchschnitt. Gebühren werden steuerlich ignoriert.
+- **Steuerkorrekturen:** bereits gebuchte Steuerrückerstattungen, getrennt ausgewiesen und in der Gesamtsumme enthalten.
+- **Steuerkorrektur (geschätzt):** Schätzung für versteuerte Dividenden/Ausschüttungen, für die noch keine Korrektur gebucht ist – nur wenn der Wertpapiertopf im Minus ist. Wird in `Gesamt (Verlustausgleich)` eingerechnet.
+- **Gesamt (Verlustausgleich):** Wertpapiere plus Steuerkorrekturen plus Schätzung.
+- Die CSV enthält nur Verkäufe und Tilgungen mit den Spalten `date;title;isin;shares;proceeds_eur;cost_basis_eur;profit_eur` (Dezimalkomma, Produktnamen unverändert).
 
-## Hinweise / Grenzen
+## Genauigkeit
 
-- Nur ausgeführte Orders; stornierte/abgelaufene/abgelehnte Orders werden ignoriert.
-- Steuerkorrekturen (Steuerrückerstattungen) werden separat ausgewiesen und in der Gesamtsumme berücksichtigt.
-- Wenn frühere Käufe fehlen, wird der Kostensatz zu niedrig → Warnung im Output.
+Die Berechnung ist eine Näherung. Trade Republic rundet Beträge im Steuerreport auf Cent, während die Berechnung mit ungerundeten Durchschnittskosten weiterrechnet. Dadurch sind Rundungsdifferenzen möglich; eine Abweichung von weniger als 0,5 EUR zum Steuerreport ist normal. Größere Abweichungen sollten geprüft werden.
+
+## Was das Skript berücksichtigt
+
+- Ausgeführte Käufe, Verkäufe, Sparpläne, Saveback-Käufe, Tilgungen und Steuerkorrekturen.
+- Versteuerte Dividenden und ausschüttungsgleiche Erträge für die Steuerkorrektur-Schätzung.
+- Stornierte, abgelaufene oder abgelehnte Orders werden ignoriert.
+- Ein gemeinsamer Verlusttopf für alle Wertpapiere; ein gleitender Durchschnittspreis pro ISIN.
+- Fehlende frühere Käufe führen zu einer Warnung und einem zu niedrigen Kostensatz.
 - Keine steuerliche Beratung, keine Teilfreistellungen/Quellensteuer; rein gleitender Durchschnitt.
-- Spesen/Gebühren werden für die steuerliche Bemessungsgrundlage ignoriert (nicht abzugsfähig bei privaten Kapitaleinkünften in AT).
+
+## Direkt ohne Kurzbefehl
+
+```bash
+python compute_avg_cost.py --events ./tr_export/all_events.json
+```
+
+Weitere Optionen zeigt `--help`. Die CSV landet im Ordner `CSV/` relativ zum aktuellen Arbeitsordner; mit `tr.py calc` immer im Projektordner.
+
+## Steuerkorrektur-Schätzung im Detail
+
+Wenn der Verlusttopf im Minus ist und auf Dividenden/Ausschüttungen Steuer gezahlt wurde, für die noch keine passende Steuerkorrektur gebucht ist, schätzt das Skript die ausstehende Korrektur:
+
+- Berücksichtigt werden versteuerte Dividenden/Ausschüttungen nach der letzten dividendenbezogenen Steuerkorrektur, solange der Wertpapiertopf im Minus ist.
+- US-Dividenden: 12,5 % des Bruttoertrags (österreichische KESt; die 15 % US-Quellensteuer sind nicht erstattbar).
+- Ausschüttungen (z. B. ausschüttungsgleiche Erträge): volle einbehaltene Steuer.
+- Andere Länder: volle einbehaltene Steuer als Näherung, maximal 27,5 % des Bruttoertrags.
+- Die Schätzung ist durch den verfügbaren Verlusttopf begrenzt (höchstens 27,5 % des negativen Topfs).
+- Die Schätzung ist keine gebuchte Steuerkorrektur und ersetzt keine steuerliche Beratung.
 
 ## Typische Fehler
 
-- "Credentials file not found": `pytr login --store_credentials` erneut ausführen.
-- "all_events.json not found": sicherstellen, dass `pytr dl_docs ...` im aktuellen Ordner gelaufen ist.
+- `Credentials file not found`: `python tr.py login` erneut ausführen.
+- `all_events.json not found`: zuerst `python tr.py export` im Projektordner ausführen.
+- `uvx wurde nicht gefunden`: [uv](https://github.com/astral-sh/uv) installieren.
 
-## Tests und Linting
+## Lizenz
 
-Die Dev-Abhängigkeiten (`pytest`, `ruff`, `pyright`, `pdfplumber`) stehen in `pyproject.toml`:
-
-```bash
-uv sync
-uv run pytest -q
-uv run ruff check .
-uv run ruff format --check .
-uv run pyright
-```
-
-VS Code nutzt über `.vscode/settings.json` automatisch die `.venv`-Umgebung mit `pytest` und den Tests.
-
-Tests prüfen das Parsing der Event-Struktur, die gleitende Durchschnittsberechnung sowie Warnungen (z. B. fehlender Bestand). Zusätzlich prüft `tests/test_tax_report_validation.py` alle lokal verfügbaren Jahres-Steuerreports unter `tr_export/Misc/Steuerbericht/` gegen die Berechnung des jeweiligen Jahres, falls `tr_export/` vorhanden ist; sonst wird der Test übersprungen. Die PDFs werden mit der Python-Bibliothek `pdfplumber` gelesen; `pdftotext` wird nicht mehr benötigt. Hinweise für Coding-Agents stehen in `AGENTS.md`.
-
-Der Steuerreport-Test erlaubt eine Abweichung von **weniger als 0,5 EUR** zwischen der Berechnung und den Netto-Kapitalgewinnen aus dem Report (`Saldo - Dividenden`). Die Toleranz ist nötig, weil Trade Republic die Beträge im Report auf Cent rundet, während die Berechnung mit ungerundeten Durchschnittskosten weiterrechnet. Die Rundungen summieren sich über mehrere Verkäufe und können deshalb eine kleine Differenz erzeugen; größere Abweichungen lassen den Test fehlschlagen.
+MIT, siehe `LICENSE`.
