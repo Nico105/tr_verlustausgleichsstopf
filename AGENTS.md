@@ -149,7 +149,9 @@ WAF-Token sind nicht nötig. VS Code nutzt über `.vscode/settings.json`
 automatisch die `.venv`-Umgebung mit `pytest` und den Tests.
 
 Der normale Lauf schreibt `CSV/verlusttopf_<year>_sales.csv` mit Verkäufen und
-Tilgungen (ohne Steuerkorrekturen); der Ordner `CSV/` wird automatisch erstellt.
+Tilgungen (ohne Steuerkorrekturen); die Spalten sind
+`date;title;isin;shares;proceeds_eur;cost_basis_eur;profit_eur` (Dezimalkomma,
+Produktnamen unverändert); der Ordner `CSV/` wird automatisch erstellt.
 Zugangsdaten und Cookies von `tr.py` liegen in `.pytr/` im Projektordner
 (gitignored), nicht in `~/.pytr/`.
 
@@ -308,7 +310,11 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   nutzen alle `COLOR_TABLE_HEADER`. Die Standardansicht (`calc`, weiterhin `--list`/`--all`)
   zeigt `Datum`, `Ereignis`, `Produkt / Beschreibung`, `Betrag`, `Steuer`,
   `T-Änderung` und `Verlusttopf`; Käufe (side=buy, inkl.
-  Sparplan/Saveback) werden nicht angezeigt. Bei gebuchten
+  Sparplan/Saveback) werden nicht angezeigt. Die Standardtabelle beginnt immer
+  mit einer reinen Anzeigezeile `Initialisierung` (Datum `<Jahr>-01-01`, Produkt
+  `Verlustausgleichstopf`, `Betrag`/`Steuer`/`T-Änderung` `-`, `Verlusttopf`
+  `0,00`, ohne eigene Farbe); sie ist nicht Teil von `history`, Summary, CSV oder
+  `--securities` und wird auch bei leerem Jahr mit Summenzeile gedruckt. Bei gebuchten
   `Steuerkorrektur`-Zeilen steht in der Spalte `Steuer` der negative Betrag
   (`-amount`) in `COLOR_MUTED_GREEN` (wie positive `T-Änderung`), bei
   `Steuerkorrektur (geschätzt)` weiterhin `-`; die Summe der Spalte entspricht
@@ -369,7 +375,8 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   stock/fund/derivative/crypto mit Titel-Fallback), gebuchte Steuerkorrekturen
   nach Herkunft (`_tax_correction_breakdown()` aus den Attributionsquellen,
   nicht zuordenbare Korrekturen unter `keine genaue Zuordnung möglich`, dazu
-  eine geschätzte Korrektur falls vorhanden) und
+  eine geschätzte Korrektur falls vorhanden, in der Summary beschriftet als
+  `Steuerkorrektur (geschätzt, noch nicht gebucht)`) und
   `_dividend_breakdown(history)` mit der Summe der Bruttosummen `Dividenden` und
   `AgE`; `_dividend_product_totals(history)` summiert die Bruttobeträge je
   Produkt (Titel und ISIN; bei mehreren ISINs je Titel wird die ISIN zur

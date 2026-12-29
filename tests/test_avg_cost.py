@@ -617,7 +617,7 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     assert result.returncode == 0, result.stderr
     out = result.stdout
     table_lines = [line for line in out.splitlines() if line.count("|") == 6]
-    assert len(table_lines) == 4  # header + sale + tax correction + total
+    assert len(table_lines) == 5  # header + init + sale + tax correction + total
     pipe_positions = [{i for i, char in enumerate(line) if char == "|"} for line in table_lines]
     assert all(positions == pipe_positions[0] for positions in pipe_positions)
     assert "Ereignis" in table_lines[0]
@@ -627,7 +627,16 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     assert "Verlusttopf" in table_lines[0]
     assert "€" not in table_lines[0]
     assert "(" not in table_lines[0]
-    assert not any(line.startswith("2026-01-01") for line in table_lines)
+    init_cells = [cell.strip() for cell in table_lines[1].split("|")]
+    assert init_cells == [
+        "2026-01-01",
+        "Initialisierung",
+        "Verlustausgleichstopf",
+        "-",
+        "-",
+        "-",
+        "0,00",
+    ]
     assert "Kauf" not in out
     sale_line = next(line for line in table_lines if line.startswith("2026-02-01"))
     sale_cells = [cell.strip() for cell in sale_line.split("|")]
@@ -1210,7 +1219,18 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
         )
     ]
     assert "Kauf" not in out
-    assert not any(line.startswith("2026-01-01") for line in lines)
+    init_line = next(line for line in lines if line.startswith("2026-01-01"))
+    init_cells = [cell.strip() for cell in init_line.split("|")]
+    assert init_cells == [
+        "2026-01-01",
+        "Initialisierung",
+        "Verlustausgleichstopf",
+        "-",
+        "-",
+        "-",
+        "0,00",
+    ]
+    assert "\x1b[" not in init_line
     sale_color = cv.COLOR_EVENT_SALE
     redemption_color = cv.COLOR_EVENT_REDEMPTION
     dividend_color = cv.COLOR_EVENT_DIVIDEND
@@ -1291,7 +1311,8 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
     assert "Gesamt (Verlustausgleich)" not in out
     assert (
         f"{cv.ANSI_BOLD}{cv.COLOR_GREEN}    +130,00{cv.ANSI_RESET} | "
-        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Verlustausgleichstopf{cv.ANSI_RESET}" in out
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Verlustausgleichstopf (vgl. Saldozeile Steuerreport)"
+        f"{cv.ANSI_RESET}" in out
     )
     assert (
         f"- {cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Positiv => versteuertes "
@@ -1300,10 +1321,12 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
     )
     assert (
         f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}       1,50{cv.ANSI_RESET} | "
-        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}Gezahlte Gesamtsteuer auf Wertpapiere"
-        f"{cv.ANSI_RESET}" in out
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}Gezahlte Gesamtsteuer auf Wertpapiere "
+        f"(vgl. Saldozeile Steuerreport){cv.ANSI_RESET}" in out
     )
-    topf_line = next(line for line in lines if "Verlustausgleichstopf" in line)
+    topf_line = next(
+        line for line in lines if "Verlustausgleichstopf (vgl. Saldozeile Steuerreport)" in line
+    )
     topf_index = lines.index(topf_line)
     assert lines[topf_index - 1].startswith("---")
     assert lines[topf_index - 2].startswith("---")
@@ -1861,6 +1884,7 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
     assert "-90,00 | Verlustausgleichstopf" in details_result.stdout
     assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in details_result.stdout
     assert "Details pro Verkauf/Tilgung:" in details_result.stdout
+    assert "Initialisierung" not in details_result.stdout
     detail_line = next(
         line for line in details_result.stdout.splitlines() if line.startswith("2026-01-02")
     )
@@ -2272,6 +2296,7 @@ def test_cli_uses_patched_wrapper_dependencies(tmp_path, monkeypatch, capsys):
     cv.main()
     out = capsys.readouterr().out
     assert "Topfrelevante Buchungen" in out
+    assert "Initialisierung" in out
     assert "Details pro Verkauf/Tilgung:" not in out
     assert "Gesamt (Verlustausgleich)" not in out
     assert "0,00 | Verlustausgleichstopf" in out
@@ -2305,8 +2330,56 @@ def test_cli_list_excludes_savings_plan_and_saveback(
     out = capsys.readouterr().out
     assert out.startswith("\nTopfrelevante Buchungen 2026:\n")
     assert "(ohne Käufe, inkl. Steuerkorrekturen)" not in out
-    assert "(keine Einträge)" in out
+    assert "(keine Einträge)" not in out
+    init_line = next(line for line in out.splitlines() if line.startswith("2026-01-01"))
+    init_cells = [cell.strip() for cell in init_line.split("|")]
+    assert init_cells == [
+        "2026-01-01",
+        "Initialisierung",
+        "Verlustausgleichstopf",
+        "-",
+        "-",
+        "-",
+        "0,00",
+    ]
     assert "Kauf" not in out
+
+
+def test_cli_list_empty_year_initialization_not_bold(tmp_path, monkeypatch, capsys):
+    events_path = tmp_path / "events.json"
+    events_path.write_text("[]", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    init_line = next(line for line in lines if line.startswith("2026-01-01"))
+    assert [cell.strip() for cell in init_line.split("|")] == [
+        "2026-01-01",
+        "Initialisierung",
+        "Verlustausgleichstopf",
+        "-",
+        "-",
+        "-",
+        "0,00",
+    ]
+    assert "\x1b[" not in init_line
+    total_line = next(line for line in lines if "| Gesamt" in line and line.count("|") == 6)
+    total_cells = [cell.strip() for cell in total_line.split("|")]
+    assert total_cells[3] == f"{cv.ANSI_BOLD}0,00{cv.ANSI_RESET}"
+    assert total_cells[5] == "-"
+    assert total_cells[6] == f"{cv.ANSI_BOLD}0,00{cv.ANSI_RESET}"
 
 
 def test_tax_correction_breakdown_classifies_redemption_source():
@@ -2562,7 +2635,8 @@ def test_summary_negative_block_is_bold_red_and_cyan(tmp_path, monkeypatch, caps
     out = capsys.readouterr().out
     assert (
         f"{cv.ANSI_BOLD}{cv.COLOR_RED}    -20,00{cv.ANSI_RESET} | "
-        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Verlustausgleichstopf{cv.ANSI_RESET}" in out
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Verlustausgleichstopf (vgl. Saldozeile Steuerreport)"
+        f"{cv.ANSI_RESET}" in out
     )
     assert (
         f"| - {cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}"

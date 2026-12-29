@@ -146,7 +146,17 @@ def main(dependencies=None):
                     value = history_row["display_signed"]
             return value
 
-        rows = []
+        rows = [
+            [
+                f"{args.year}-01-01",
+                "Initialisierung",
+                "Verlustausgleichstopf",
+                "-",
+                "-",
+                "-",
+                deps.format_signed_cell(0.0),
+            ]
+        ]
         cell_colors = {}
         last_pot_value = 0.0
         for _, _, _, _, item in display_items:
@@ -219,8 +229,9 @@ def main(dependencies=None):
         footer_rows = 0
         bold_cells = set()
         if rows:
-            last_data_index = len(rows) - 1
-            bold_cells.add((last_data_index, 6))
+            if len(rows) > 1:
+                last_data_index = len(rows) - 1
+                bold_cells.add((last_data_index, 6))
             footer_index = len(rows)
             paid_tax = deps.total_paid_tax(history)
             rows.append(

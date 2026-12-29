@@ -513,7 +513,12 @@ def print_summary(
 
     dividend_rows = make_dividend_rows()
 
-    topf_label = _styled("Verlustausgleichstopf (vgl. Saldozeile Steuerreport)", COLOR_SUMMARY_POT, bold=True, use_color=use_color)
+    topf_label = _styled(
+        "Verlustausgleichstopf (vgl. Saldozeile Steuerreport)",
+        COLOR_SUMMARY_POT,
+        bold=True,
+        use_color=use_color,
+    )
     final_rows = [
         make_row(
             format_signed_cell(final_value),

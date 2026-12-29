@@ -4,6 +4,50 @@ CLI zur Berechnung realisierter Gewinne und Verluste aus einem Trade-Republic-Ti
 
 Dieses Projekt basiert auf [technischer-walzer/tr_verlustausgleichsstopf](https://github.com/technischer-walzer/tr_verlustausgleichsstopf) mit Fehlerbehebungen und Ergänzungen.
 
+## Beispiel
+
+Synthetisches Beispiel mit ganzen Beträgen. Die Ereignistabelle beginnt mit `Initialisierung` und enthält jede weitere Ereignisart einmal: `Tilgung`, `Dividende`, `Steuerkorrektur (geschätzt)`, `Verkauf`, `Steuerkorrektur` und `AgE`.
+
+```text
+Topfrelevante Buchungen 2026:
+-----------+-----------------------------+---------------------------------------------------+--------+--------+------------+------------
+Datum      | Ereignis                    | Produkt / Beschreibung                            | Betrag | Steuer | T-Änderung | Verlusttopf
+-----------+-----------------------------+---------------------------------------------------+--------+--------+------------+------------
+2026-01-01 | Initialisierung             | Verlustausgleichstopf                             |      - |      - |          - |        0,00
+2026-01-15 | Tilgung                     | Musterzertifikat (XX0000000002)                   | -40,00 |      0 |     -40,00 |      -40,00
+2026-02-01 | Dividende                   | Musteraktie AG, 01.02.2026                        | +40,00 |  11,00 |     +40,00 |        0,00
+2026-02-01 | Steuerkorrektur (geschätzt) | Musteraktie AG (XX0000000001)                     | +11,00 |      - |          - |        0,00
+2026-03-01 | Verkauf                     | Musteraktie AG (XX0000000001)                     | +80,00 |  22,00 |     +80,00 |      +80,00
+2026-03-05 | Steuerkorrektur             | Verkauf: Musteraktie AG, XX0000000001, 01.03.2026 | +22,00 | -22,00 |          - |      +80,00
+2026-04-01 | AgE                         | Muster-ETF, 01.04.2026                            | +40,00 |  11,00 |     +40,00 |     +120,00
+-----------+-----------------------------+---------------------------------------------------+--------+--------+------------+------------
+           | Gesamt                      | Wertpapiere                                       | +40,00 |  22,00 |          - |     +120,00
+-----------+-----------------------------+---------------------------------------------------+--------+--------+------------+------------
+
+
+Gesamtrechnung
+-----------------------------------------------------------------------------------------------------------------------------------------
+Σ =   40,00 | Wertpapiere (Verkäufe/Tilgungen)                 | Σ = 22,00 | Steuerkorrekturen (Rückerstattungen)
+      80,00 | - Aktien                                         |     22,00 | - aus Verkäufen
+     -40,00 | - Derivate/Zertifikate                           |     11,00 | Steuerkorrektur (geschätzt, noch nicht gebucht)
+-----------------------------------------------------------------------------------------------------------------------------------------
+Σ =   80,00 | Dividenden & AgE (brutto)
+      40,00 | - Dividenden (Musteraktie AG 40,00)
+      40,00 | - AgE (Muster-ETF 40,00)
+-----------------------------------------------------------------------------------------------------------------------------------------
+-----------------------------------------------------------------------------------------------------------------------------------------
+    +120,00 | Verlustausgleichstopf (vgl. Saldozeile Steuerreport)
+            | - Positiv => versteuertes "Guthaben"; verrechenbar mit nachfolgenden Verlusten => Steuerrückerstattungen.
+      22,00 | Gezahlte Gesamtsteuer auf Wertpapiere (vgl. Saldozeile Steuerreport)
+-----------------------------------------------------------------------------------------------------------------------------------------
+```
+
+Farbige Darstellung:
+
+![Beispielausgabe mit Farben](docs/beispiel.svg)
+
+Käufe sind im Export vorhanden, werden in der Tabelle aber nicht angezeigt. Die CSV-Zeile und eventuelle Warnungen am Ende der Ausgabe sind hier weggelassen. Die Spalten und Blöcke werden unter [Ausgabe verstehen](#ausgabe-verstehen) erklärt.
+
 ## Schnellstart
 
 Voraussetzungen: Python 3.10+, [uv](https://github.com/astral-sh/uv) für `login`/`export` und ein Trade-Republic-Konto.
@@ -34,19 +78,35 @@ Befehlshinweise:
 
 ## Ausgabe verstehen
 
-- **Wertpapiere (Verkäufe/Tilgungen):** realisierter Gewinn/Verlust nach gleitendem Durchschnitt. Gebühren werden steuerlich ignoriert.
-- **Steuerkorrekturen:** bereits gebuchte Steuerrückerstattungen, getrennt ausgewiesen. In der Standardtabelle steht die Herkunft bei eindeutiger Zuordnung in `Produkt / Beschreibung` (z. B. `Verkauf: ...`, `Dividende: ...` oder `AgE: ...`).
-- **Steuerkorrektur (geschätzt):** Schätzung für versteuerte Dividenden/AgE, für die noch keine Korrektur gebucht ist – nur mit dem Verlusttopf, der zum jeweiligen Dividendentermin verfügbar war. Wird als eigene Zeile in der Gesamtrechnung ausgewiesen.
-- Die Standardtabelle (`calc`, ehemals `--list`) hat die Spalten `Datum`, `Ereignis`, `Produkt / Beschreibung`, `Betrag`, `Steuer`, `T-Änderung` und `Verlusttopf`. `Ereignis` zeigt `Verkauf`, `Tilgung`, `Dividende`, `AgE`, `Steuerkorrektur` oder `Steuerkorrektur (geschätzt)`; `Produkt / Beschreibung` zeigt das Produkt bzw. die Korrekturherkunft. Käufe (auch Sparplan/Saveback) werden nicht angezeigt. Vor der Überschrift `Topfrelevante Buchungen <Jahr>:` steht eine Leerzeile; die Überschrift ist fett in der Akzentfarbe und enthält keinen Klammerzusatz. Eine Trennlinie aus `-` und `+` steht vor und nach den Spaltenüberschriften; alle Spaltenüberschriften nutzen dieselbe Akzentfarbe. Die Überschriften der `--securities`-Ansicht sind ebenfalls fett in dieser Akzentfarbe.
-- Die Spalte `Ereignis` nutzt Farben pro Gruppe: `Verkauf` blau, `Tilgung` violett, `Dividende` gold, `AgE` türkis, `Steuerkorrektur` orange und `Steuerkorrektur (geschätzt)` gedämpft orange. Bei `Dividende` und `AgE` ist auch `Produkt / Beschreibung` in der Gruppenfarbe markiert. Dieselben Farben nutzt die `Gesamtrechnung` für die zugehörigen Zeilen (Verkäufe/Tilgungen, Steuerkorrekturen nach Herkunft, Dividenden, AgE).
-- `Betrag` ist die Gutschrift (grün) oder der Abzug (rot). `Steuer` zeigt einbehaltene Steuer positiv und bei 0 nur `0`; bei gebuchten `Steuerkorrektur`-Zeilen steht dort der negative Betrag (z. B. `-292,26`) im gedämpften Grün der `T-Änderung`, bei `Steuerkorrektur (geschätzt)` weiterhin `-`. Die Summe der `Steuer`-Spalte ergibt die gezahlte Gesamtsteuer (bei negativem Netto wird sie in der Summenzeile als `0` angezeigt). Farben werden nur im interaktiven Terminal gesetzt; `NO_COLOR` deaktiviert sie.
-- In der Standardtabelle ist der Verlusttopf-Wert der letzten Ereigniszeile fett. Darunter folgt eine Trennlinie aus Bindestrichen und ein `+`, dann eine Summenzeile ohne Datum mit `Gesamt` / `Wertpapiere`: In `Betrag` steht der gesamte realisierte Gewinn/Verlust der Wertpapiere (nicht die Summe der `Betrag`-Spalte, weil dort auch Dividenden und Steuererstattungen stehen), in `Steuer` die gezahlte Gesamtsteuer, in `T-Änderung` ein Bindestrich und in `Verlusttopf` der Wert der letzten Ereigniszeile. Die Zellen `Betrag` und `Verlusttopf` der Summenzeile sind fett und grün bzw. rot; die `Steuer`-Zelle ist fett in Gold. Unter der Summenzeile folgt wieder eine Trennlinie; danach bleiben zwei Leerzeilen vor `Gesamtrechnung`.
-- `T-Änderung` ist die Differenz des angezeigten Verlusttopf-Werts zur vorherigen Zeile: Guthabenaufbau bzw. weniger Verlust dezent grün, Abzug bzw. Verlust dezent rot. Bei `Steuerkorrektur`-Zeilen ohne Änderung und bei `Steuerkorrektur (geschätzt)` steht dort `-` statt `0,00`. Die Spalte `Verlusttopf` ist die rechteste Spalte und trägt ein Vorzeichen: negativ (rot) bedeutet Verlusttopf, positiv (grün) bedeutet positiver Verlustausgleichswert.
-- In der Chronologie erhöhen Verluste den Topf, positive Erträge verbrauchen ihn; gebuchte Steuerkorrekturen verbrauchen nur den Topf für bereits versteuerte, nicht schon durch den Topf gedeckte Erträge.
-- Wenn der Topf geleert wird, zeigt die Verlusttopf-Zelle nicht 0, sondern den positiven Verlustausgleichswert mit `+` (Überschuss, mit dem ein späterer Verlust noch steuerfrei ausgeglichen werden könnte).
-- Nach der Ereignistabelle der Standardansicht (`calc`) und auch nach der Detailtabelle des `--securities`-Laufs zeigt `Gesamtrechnung` dieselbe Hierarchie als Tabelle mit Beträgen links und Beschriftungen rechts. Die Überschrift `Gesamtrechnung` ist fett in derselben Akzentfarbe wie die Ereignistabellenüberschrift und hat keinen Doppelpunkt; davor stehen zwei Leerzeilen. In der Tabelle stehen links die rechtsbündig ausgerichteten Beträge ohne `€` und rechts die Beschriftungen (Unterpunkte mit `- ` davor). Die Blöcke sind durch Trennlinien aus `-` abgesetzt, die mindestens bis zur rechten Kante der Tabelle davor reichen; vor dem letzten Block stehen zwei Trennlinien direkt untereinander. Der Block `Wertpapiere (Verkäufe/Tilgungen)` steht links, der Block `Steuerkorrekturen (Rückerstattungen)` rechts daneben; zwischen dem Ende des Wertpapier-Textblocks und dem trennenden `|` liegen zwei Tab-Breiten (16 Leerzeichen); der Block `Dividenden & AgE (brutto)` steht unter dem Wertpapier-Block, und sein Sigma-Zeichen ist vertikal mit dem der Wertpapiere ausgerichtet. Zwischen den Zeilen steht keine Leerzeile, und außen gibt es keine `|`-Seitenkanten. Die Gliederung: `Wertpapiere (Verkäufe/Tilgungen)` nach Produktgruppe (`ETF/Fonds`, `Aktien`, `Derivate/Zertifikate`, `Krypto`, `Sonstige`), `Steuerkorrekturen (Rückerstattungen)` (`aus Verkäufen`, `aus Tilgungen`, `aus Dividenden`, `aus AgE`, `gemischt`, `keine genaue Zuordnung möglich`, dazu eine geschätzte Korrektur falls vorhanden) und `Dividenden & AgE (brutto)` mit der Summe der Bruttosummen von `Dividenden` und `AgE`. Die Unterpunkte `Dividenden` und `AgE` nennen in Klammern rechts die einzelnen Produkte (Aktie/ETF) mit ihrem Bruttobetrag; mehrfache Zahlungen desselben Produkts sind summiert (bei gleichem Titel mit unterschiedlicher ISIN getrennt und mit ISIN ergänzt), sortiert absteigend nach Betrag, und zu lange Listen werden innerhalb der Breite der Gesamtrechnung umgebrochen. Die drei Summenzeilen `Wertpapiere (Verkäufe/Tilgungen)`, `Steuerkorrekturen (Rückerstattungen)` und `Dividenden & AgE (brutto)` tragen vor dem Betrag ein großes Sigma mit Gleichheitszeichen (`Σ = `); die Unterpunkte nicht. Die Wertpapier-Summe ist der realisierte Gewinn/Verlust, nicht der Erlös; der Erlös je Verkauf/Tilgung steht nur in der Detailtabelle. Hauptwerte sind grün bzw. rot, die Unterpunkte nutzen ein anderes, gedämpftes Grün bzw. Rot. Der letzte Block ist `Verlustausgleichstopf`: negativ = Verlusttopf, positiv = versteuertes Guthaben (positiver Verlustausgleichswert). Der Text nach dem Topf-Wert erscheint in einer prägnanten Farbe, der Text nach der Gesamtsteuer in einer anderen; der Gesamtsteuer-Wert hat dieselbe Farbe wie seine Beschriftung. Ist der Wert positiv, werden drei Zeilen fett ausgegeben; die dritte ist `Gezahlte Gesamtsteuer auf Wertpapiere`: Summe der einbehaltenen Steuern aus Verkäufen, Dividenden und AgE abzüglich gebuchter Steuerkorrekturen; negative Netto-Werte werden als `0,00` angezeigt. Geschätzte, noch nicht gebuchte Korrekturen werden nicht abgezogen. Der Wert stammt aus den Export-Events und kann deshalb leicht vom KESt-Wert im Steuerreport abweichen, etwa durch Quellensteuer-Anrechnung und Rundung. Eine Kontrollsumme über alle Bestandteile gibt es nicht.
-- Die Detailtabelle des `--securities`-Laufs (`Details pro Verkauf/Tilgung`) hat die Spalten `Datum`, `Ereignis`, `Produkt / Beschreibung`, `Stück`, `Erlös`, `Einstandskosten`, `Gewinn / Verlust` und `Steuer`. `Einstandskosten` sind die Anschaffungskosten der verkauften bzw. getilgten Stücke (gleitender Durchschnitt, ohne Gebühren; AgE erhöhen die Kostenbasis). `Ereignis` ist `Verkauf` (blau) oder `Tilgung` (violett); `Gewinn / Verlust` ist grün bei Gewinn und rot bei Verlust und steht links neben `Steuer`. Die Tabelle hat wie die Standardtabelle je eine Trennlinie vor und nach den Spaltenüberschriften, nutzt dieselbe Akzentfarbe für Überschriften und Spaltenüberschriften und wird mit einer Trennlinie abgeschlossen. In der Ereignistabelle stehen Dividenden und Steuerkorrekturen nur in der Standardansicht; die `Gesamtrechnung` ist in beiden Ansichten gleich. Käufe werden nicht angezeigt.
-- Die CSV enthält nur Verkäufe und Tilgungen mit den Spalten `date;title;isin;shares;proceeds_eur;cost_basis_eur;profit_eur` (Dezimalkomma, Produktnamen unverändert).
+`calc` zeigt zuerst die topfrelevanten Buchungen, danach die `Gesamtrechnung`. Käufe (auch Sparplan und Saveback) werden nicht angezeigt. Die Tabelle beginnt immer mit einer Zeile `Initialisierung` am 1.1. (Verlusttopf `0,00`); sie zeigt nur den Startwert und ist keine Buchung.
+
+Die wichtigsten Spalten der Ereignistabelle:
+
+- `Ereignis`: `Initialisierung`, `Verkauf`, `Tilgung`, `Dividende`, `AgE`, `Steuerkorrektur` (bereits gebucht) oder `Steuerkorrektur (geschätzt)`.
+- `Betrag`: realisierter Gewinn/Verlust, Ertrag oder Korrektur. Bei Verkäufen und Tilgungen steht dort der Gewinn/Verlust, nicht der Erlös.
+- `Steuer`: einbehaltene Steuer positiv, bei gebuchten Steuerkorrekturen negativ, bei geschätzten Korrekturen `-`. Die Summe ist die gezahlte Gesamtsteuer (mindestens 0).
+- `T-Änderung`: Änderung des angezeigten Verlusttopf-Werts gegenüber der Zeile davor.
+- `Verlusttopf`: negativ bedeutet Verlusttopf, positiv bedeutet versteuertes Guthaben, das mit späteren Verlusten verrechnet werden kann.
+- `Produkt / Beschreibung`: Produkt bzw. Herkunft einer Steuerkorrektur (z. B. `Verkauf: ...`), sonst `keine genaue Zuordnung möglich`.
+
+So funktioniert der Verlusttopf:
+
+- Jedes Jahr startet bei 0. Verluste erhöhen den Topf; Gewinne, Dividenden und AgE (jeweils brutto) verbrauchen ihn zuerst.
+- Ist der Topf leer, wird der Überschuss als positives Guthaben weitergeführt.
+- Gebuchte Steuerkorrekturen verbrauchen den Topf nur für Erträge, die bereits versteuert und nicht schon durch den Topf gedeckt waren. Nicht zuordenbare Korrekturen verbrauchen keinen Topf.
+- Eine `Steuerkorrektur (geschätzt)` ist eine Prognose für versteuerte Dividenden/AgE ohne passende Buchung. Sie ändert den Topf nicht und wird nicht von der gezahlten Gesamtsteuer abgezogen.
+
+Die `Gesamtrechnung` fasst zusammen:
+
+- **Wertpapiere (Verkäufe/Tilgungen):** realisierter Gewinn/Verlust nach gleitendem Durchschnitt, nach Produktgruppe. Gebühren werden steuerlich ignoriert.
+- **Steuerkorrekturen (Rückerstattungen):** gebuchte Erstattungen nach Herkunft; offene Schätzungen stehen als eigene Zeile darunter.
+- **Dividenden & AgE (brutto):** Bruttobeträge inklusive einbehaltener Steuer; die Produkte stehen mit ihren Beträgen dabei.
+- **Verlustausgleichstopf:** der Wert am Jahresende. Die Blöcke werden nicht zu einer Gesamtsumme addiert; der Topf wird chronologisch berechnet.
+- **Gezahlte Gesamtsteuer auf Wertpapiere:** einbehaltene Steuern abzüglich gebuchter Steuerkorrekturen (mindestens 0). Geschätzte Korrekturen sind nicht abgezogen. Der Wert kann leicht vom Steuerreport abweichen (z. B. Quellensteuer, Rundung).
+
+`--securities` zeigt statt der Ereignistabelle die Details pro Verkauf/Tilgung: `Erlös` (brutto vor Gebühr und Steuer), `Einstandskosten` (gleitender Durchschnitt ohne Gebühren, inkl. AgE-Erhöhungen), `Gewinn / Verlust` und `Steuer`. Die `Gesamtrechnung` bleibt gleich.
+
+Farben heben Ereignisgruppen und Gewinn/Verlust hervor; `NO_COLOR` deaktiviert sie. Die CSV enthält nur Verkäufe und Tilgungen.
 
 ## Genauigkeit
 
