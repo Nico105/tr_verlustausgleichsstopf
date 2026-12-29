@@ -8,7 +8,24 @@ Entwicklungsdetails für Coding-Agents.
 
 `compute_avg_cost.py` berechnet aus dem Trade-Republic-Timeline-Export
 (`all_events.json`) den realisierten Gewinn/Verlust für ein Steuerjahr nach
-österreichischer Logik mit gleitendem Durchschnitt pro ISIN.
+österreichischer Logik mit gleitendem Durchschnitt pro ISIN. Die Implementierung
+liegt im Paket `verlusttopf/`:
+
+- `constants.py`: Konstanten für Parser, Steuerlogik, Farben und Ausgabe.
+- `parsing.py`: Zahlen-/Event-Parsing und `load_trades()`.
+- `realized.py`: gleitender Durchschnitt und realisierte Gewinne/Verluste.
+- `corrections.py`: Dividenden-/AgE-Schätzung und Zuordnung der Steuerkorrekturen.
+- `ledger.py`: chronologischer Verlusttopf und ausstehende Steuerkorrekturen.
+- `formatting.py`: Zahlen-/Farbformatierung, Produktgruppen, Tabellen und Summary.
+- `cli.py`: CLI-Ablauf, Ausgabe und CSV-Export.
+
+`compute_avg_cost.py` bleibt als dünner Kompatibilitäts-Einstieg erhalten und
+re-exportiert die bisherigen Namen für `import compute_avg_cost as cv`, Tests und
+`python compute_avg_cost.py`. `main()` übergibt den Namespace dieses Moduls an
+die CLI, damit Monkeypatches auf Namen, die die CLI direkt verwendet (z. B.
+`load_trades`, `_attribute_tax_corrections`, `_colors_enabled`,
+`avg_realized_detailed`, `print_table`, `print_summary`, `CSV_DIR`), weiter
+wirken.
 
 Wichtig:
 
@@ -20,14 +37,15 @@ Wichtig:
 - Tilgungen (`Tilgung`) zählen als Verkauf mit dem Bruttoertrag und der Kostenbasis
   des Zertifikats.
 - Steuerkorrekturen (`SSP_TAX_CORRECTION`) werden separat gesammelt und in der
-  Gesamtsumme berücksichtigt. Sie sind keine Wertpapier-Verkäufe.
+  Gesamtrechnung nach Herkunft ausgewiesen. Sie sind keine Wertpapier-Verkäufe,
+  reduzieren aber die `Gezahlte Gesamtsteuer auf Wertpapiere` und können den Topf verbrauchen.
 - Dividenden (`SSP_CORPORATE_ACTION_CASH` mit Untertitel `Bardividende`) und
-  ausschüttungsgleiche Erträge (`SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT`, AGE)
-  werden als `side='dividend'` gelesen. AGE erhöhen die Anschaffungskosten des
+  AgE (ausschüttungsgleiche Erträge; `SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT`)
+  werden als `side='dividend'` gelesen. AgE erhöhen die Anschaffungskosten des
   Fonds um den Bruttoertrag (geschätzt als einbehaltene Steuer / 27,5 %).
   Der Verlusttopf wird chronologisch geführt: Jeder Jahresanfang startet bei 0,
   Verluste erhöhen den Topf, positive Erträge (Verkäufe, Dividenden brutto
-  inkl. ausländischer Quellensteuer, AGE brutto) verbrauchen ihn. Gebuchte
+  inkl. ausländischer Quellensteuer, AgE brutto) verbrauchen ihn. Gebuchte
   Steuerkorrekturen verbrauchen den Topf nur für bereits versteuerte, nicht
   schon durch den Topf gedeckte positive Erträge (Bruttoverbrauch aus
   Korrekturbetrag, anteiligem Steueranteil der Quelle und Steuersatz der
@@ -36,9 +54,9 @@ Wichtig:
   Steuerkorrekturen werden mit dem zum jeweiligen Dividendentermin verfügbaren
   Topf geschätzt, wenn noch keine passende dividendenbezogene Steuerkorrektur
   gebucht wurde. Mehrdeutige oder nicht zuordenbare Steuerkorrekturen haben
-  keine sichere Quelle und verbrauchen keinen Topf. Gebuchte Steuerkorrekturen werden in der `--list`-Ausgabe bei
+  keine sichere Quelle und verbrauchen keinen Topf. Gebuchte Steuerkorrekturen werden in der Standardausgabe bei
   eindeutiger Zuordnung mit ihrer Herkunft in Klammern ergänzt (z. B. Verkauf,
-  Dividende oder ausschüttungsgleiche Erträge).
+  Dividende oder AgE).
 - Stornierte, abgelaufene, abgelehnte oder nicht ausgeführte Orders und Steuerkorrekturen werden ignoriert.
 
 ## Datenfallstricke aus dem echten Export
@@ -69,6 +87,18 @@ Trade Republic hat die Event-Strukturen mehrfach geändert:
   hinterlegten Betrag und berechnet ihn nicht selbst aus `shares × price`.
 - Steuerkorrektur-Events können positive Rückerstattungen sein und stehen
   zeitlich nach der zugehörigen Buchung.
+- Der Steuerreport enthält neben dem automatischen Verlustausgleich einen
+  Abschnitt für Einkünfte, die nicht im automatischen Verlustausgleich
+  berücksichtigt werden (z. B. Zinsen und die KZ-862-Zeile in diesem
+  Abschnitt). Diese Beträge gehören nicht in den Verlusttopf und dürfen nicht
+  als Dividenden- oder Steuerkorrektur-Event gebucht werden. Der lokale
+  Report-Abgleich prüft nur den automatischen Abschnitt. Die Tabellen des
+  bekannten Reportlayouts nennen keine Währung; maßgeblich sind die EUR-Beträge
+  aus dem Export.
+- In der KZ-936-Detailtabelle (`Ausschüttungsgleiche Erträge`) steht in der
+  Spalte `Anzahl Anteile` eine Stückzahl. Die Einkünfte stehen unter
+  `Höhe der Einkünfte`; die Stückzahl darf nicht als Bruttoertrag geparst
+  werden.
 
 ## Befehle
 
@@ -77,19 +107,19 @@ Die langen Befehle sind in `tr.py` hinterlegt; die Kurzbefehle sind:
 ```bash
 python tr.py login          # Login mit --v2, speichert in .pytr/ im Projekt
 python tr.py export         # Timeline/Events nach tr_export/ exportieren
-python tr.py calc --year 2026
-python tr.py calc --year 2026 --list
+python tr.py calc --year 2026            # Standard: Topfrelevante Buchungen + Gesamtrechnung
+python tr.py calc --year 2026 --securities  # Wertpapier-Tabelle: Verkäufe/Tilgungen (Alias --sec)
 ```
 
 Direkt ohne Kurzbefehl:
 
 ```bash
-# Standardausgabe: Summen + ausgerichtete Verkaufs-/Tilgungstabelle
+# Standardausgabe: Topfrelevante Buchungen (ohne Käufe) inkl. Steuerkorrekturen + Gesamtrechnung
 python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026
+# --list und --all sind weiterhin explizit möglich und entsprechen der Standardausgabe
 
-# Alle Buchungen inkl. Steuerkorrekturen + Gesamtrechnung
-python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026 --list
-# Alias: --all
+# Wertpapier-Tabelle (Alias: --sec): Verkaufs-/Tilgungstabelle + vollständige Gesamtrechnung
+python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026 --securities
 
 # Dev-Abhängigkeiten installieren (pytest, ruff, pyright, pdfplumber) in .venv
 uv sync
@@ -192,7 +222,7 @@ lokal gefundene Jahres-Steuerreport unter `tr_export/Misc/Steuerbericht/*.pdf`
 Check übersprungen. Die PDFs werden mit der Dev-Abhängigkeit `pdfplumber`
 gelesen; `pdftotext` wird nicht benötigt. Der lokale Check liest aus jedem Report
 den Saldo und die Dividenden, bildet daraus die Netto-Kapitalgewinne und
-vergleicht sie mit der Berechnung des jeweiligen Jahres (Toleranz 0,5 EUR). Die
+vergleicht sie mit der Berechnung des jeweiligen Jahres (Toleranz 0,5 €). Die
 Toleranz ist nötig, weil Trade Republic die Beträge im Report auf Cent rundet,
 während die Berechnung mit ungerundeten Durchschnittskosten weiterrechnet; die
 Rundungen summieren sich über mehrere Verkäufe. Größere Abweichungen lassen den
@@ -211,7 +241,9 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   `(realized_total, per_sale, warnings)` erhalten.
 - `avg_realized_detailed(..., include_tax_entries=False)` liefert 4 Werte
   `(realized_total, entries, warnings, tax_corrections)`; mit `True` enthält
-  `entries` zusätzlich Steuerkorrekturen (`kind='tax'`) chronologisch.
+  `entries` zusätzlich Steuerkorrekturen (`kind='tax'`) chronologisch. Jeder
+  Verkaufs-/Tilgungseintrag enthält `tax` (einbehaltene Steuer) und
+  `instrument_type` für die Detailtabelle und die Produktgruppen.
 - `build_loss_pot_history(trades, year, sales_entries=None, attribution=None)`
   baut das chronologische Verlusttopf-Ledger mit zwei Zuständen:
   `loss_pot` (Verlusttopf) und `positive_balance` (positiver
@@ -224,7 +256,11 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   berechnet. Mehrdeutige oder nicht zuordenbare Korrekturen verbrauchen keinen
   Topf. Die Anzeige zeigt `loss_pot`, solange er positiv ist, sonst
   `positive_balance`; beim Übergang von positivem Topf auf 0 wird
-  `pot_emptied=True` gesetzt.
+  `pot_emptied=True` gesetzt. Jede Zeile enthält zusätzlich `event`,
+  `description`, `tax` (einbehaltene Steuer positiv, Korrekturen negativ),
+  `display_signed` (negativ für Verlusttopf, positiv für Guthaben) und
+  `display_change` (Differenz von `display_signed` zur Vorzeile).
+  `display_pot` bleibt der bisherige positive Betrag.
 - `estimate_pending_tax_corrections(trades, year)` liefert
   `(estimated_total, entries)` für noch nicht gebuchte Dividenden-Steuerkorrekturen
   (`kind='tax_estimate'`). Die Schätzung nutzt den chronologischen Topf und den
@@ -234,25 +270,32 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   Attribution, damit die Auswertung nicht doppelt läuft.
 - `_attribute_tax_corrections(trades, year)` ordnet positive Steuerkorrekturen
   einmalig für Ausgabe und Schätzung zu: eindeutige Verkaufsteuer- oder
-  Dividenden-/AGE-Erstattungen (einzeln oder als Suffix), danach ein eindeutiger
-  naher Teilabgleich für gekürzte Dividenden-/AGE-Korrekturen, danach ein
+  Dividenden-/AgE-Erstattungen (einzeln oder als Suffix), danach ein eindeutiger
+  naher Teilabgleich für gekürzte Dividenden-/AgE-Korrekturen, danach ein
   teilweiser Verkaufs-Erstattungsfall. Rückgabe ist
   `(references, latest_dividend_correction, sources)`; `sources` enthält pro
   Korrektur die zugeordneten Quellen mit dem jeweils verbrauchten Steueranteil
   (`{"trade": ..., "tax": ...}`) für den Topfverbrauch, auch bei teilweisen
-  Verkaufs-Erstattungen. Mehrdeutige Korrekturen bekommen keine Referenz und
-  gelten für die Schätzung als dividendenbezogen; sie verbrauchen keinen Topf.
+  Verkaufs-Erstattungen. Auch teilweise Verkaufs-Erstattungen bekommen eine
+  Referenz (`Verkauf: ...`/`Verkäufe vom ...`), damit Tabelle und
+  Korrekturherkunft konsistent bleiben. Mehrdeutige Korrekturen bekommen keine
+  Referenz und gelten für die Schätzung als dividendenbezogen; sie verbrauchen
+  keinen Topf.
 - `parse_trade_event` liefert für versteuerte Dividenden/Ausschüttungen
   `side='dividend'` mit `net`, `tax`, `isin` und `event_type`; `load_trades` nimmt
   diese Records auf. US-Dividenden werden mit 12,5 % des Bruttoertrags
   (österreichische KESt nach 15 % US-Quellensteuer) geschätzt, Ausschüttungen mit
-  der vollen einbehaltenen Steuer. AGE verwenden für die Kostenbasis-Erhöhung
-  die Schätzung Steuer / 27,5 %.
+  der vollen einbehaltenen Steuer. AgE verwenden für die Kostenbasis-Erhöhung
+  die Schätzung Steuer / 27,5 %. Bei Tilgungen wird die Steuer aus der Zeile
+  `Steuer`/`Steuern` gelesen (Fallback 0). `extract_instrument_type()` sucht den
+  TR-`instrumentType` rekursiv im Event (neuere Templates verschachteln ihn im
+  Support-Chat-Payload) und speichert ihn als `instrument_type` für die
+  Produktgruppen der Zusammenfassung.
 - `tax_correction_references(trades, year)` und `_latest_dividend_correction()`
   nutzen beide `_attribute_tax_corrections()`; `entry_label()` zeigt die
   Referenz bei `kind='tax'` in Klammern. Unklare Korrekturen bleiben ohne
   Referenz.
-- In `avg_realized_detailed` erhöhen AGE die Kostenbasis des Fonds um den
+- In `avg_realized_detailed` erhöhen AgE die Kostenbasis des Fonds um den
   Bruttoertrag (`pos['cost'] += gross`), ohne den Gewinn im Buchungsjahr zu
   verändern; die Erhöhung wirkt bei späteren Verkäufen/Tilgungen. Fehlt der
   Bestand, wird eine Warnung ausgegeben.
@@ -260,12 +303,104 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   Projektordner, nutzt den Merge-Ref von PR #392 auf Basis des aktuellen
   pytr-`master` und nutzt `--v2` für Login und Export.
 - Tabellen werden über `print_table()` mit festen Spaltenbreiten und
-  ausgerichteten `|`-Trennzeichen ausgegeben. `--list` zeigt `Datum`,
-  `Produkt/Ereignis`, `Betrag (EUR)`, `Topf-Wirkung (EUR)` und
-  `Verlusttopf (EUR)`; vor einer Zeile, die den Topf leert, wird die Linie
-  `Verlustausgleichstopf geleert, ab jetzt werden wieder Steuern gezahlt`
-  ausgegeben. Die Verlusttopf-Zelle zeigt danach den positiven
-  Verlustausgleichswert statt 0.
+  ausgerichteten `|`-Trennzeichen ausgegeben. Je eine Trennlinie steht vor und
+  nach den Spaltenüberschriften sowie am Tabellenende; die Spaltenüberschriften
+  nutzen alle `COLOR_TABLE_HEADER`. Die Standardansicht (`calc`, weiterhin `--list`/`--all`)
+  zeigt `Datum`, `Ereignis`, `Produkt / Beschreibung`, `Betrag`, `Steuer`,
+  `T-Änderung` und `Verlusttopf`; Käufe (side=buy, inkl.
+  Sparplan/Saveback) werden nicht angezeigt. Bei gebuchten
+  `Steuerkorrektur`-Zeilen steht in der Spalte `Steuer` der negative Betrag
+  (`-amount`) in `COLOR_MUTED_GREEN` (wie positive `T-Änderung`), bei
+  `Steuerkorrektur (geschätzt)` weiterhin `-`; die Summe der Spalte entspricht
+  `total_paid_tax(history)` (negative Netto-Werte werden als 0 angezeigt). Bei numerischer Steuer 0 steht dort `0` statt `0,00`. In der Spalte
+  `T-Änderung` steht bei `Steuerkorrektur` ohne Änderung und bei
+  `Steuerkorrektur (geschätzt)` `-` statt `0,00`; der Erstattungs- oder
+  Schätzbetrag steht in `Betrag`. Die Verlusttopf-Zelle zeigt beim
+  Leeren des Topfs den positiven Verlustausgleichswert mit `+` statt 0; negativ
+  bedeutet Verlusttopf.
+  `print_table(..., cell_colors=..., bold_cells=..., footer_rows=...,
+  use_color=...)` färbt und fettet Zellen erst nach dem Auffüllen (Breiten
+  bleiben korrekt). `bold_cells` ist ein Set von `(row_index, column_index)`;
+  die letzten `footer_rows` Zeilen werden mit Trennlinien davor und danach
+  abgesetzt. In der Standardansicht ist die Verlusttopf-Zelle der letzten
+  Ereigniszeile fett. Die Summenzeile (ohne Datum, `Gesamt` / `Wertpapiere`) nutzt
+  `securities_total` für `Betrag`, `total_paid_tax(history)` für `Steuer` (wie
+  `Gezahlte Gesamtsteuer auf Wertpapiere` in der Summary), `-` für `T-Änderung` und kopiert den
+  Verlusttopf-Text der letzten Ereigniszeile; `Betrag` und `Verlusttopf` sind
+  fett und grün/rot; die `Steuer`-Zelle ist fett in `COLOR_SUMMARY_TAX`.
+  Nach der Summenzeile folgt eine Trennlinie und vor `Gesamtrechnung` bleiben
+  zwei Leerzeilen. Die Ausgabe beginnt mit einer Leerzeile und der Überschrift
+  `Topfrelevante Buchungen <Jahr>:` (fett in `COLOR_TABLE_HEADER`, ohne
+  Klammerzusatz); die Überschrift der `--securities`-Ansicht ist ebenfalls fett in
+  `COLOR_TABLE_HEADER`. Farben sind standardmäßig nur bei
+  `sys.stdout.isatty()` und ohne `NO_COLOR` aktiv: Betrag grün/rot,
+  Topf-Änderung dezent grün/rot, Verlusttopf grün bei positivem Guthaben und rot
+  bei negativem Verlusttopf. Die Spalte `Ereignis` färbt Gruppen über
+  `EVENT_COLORS` (Verkauf, Tilgung, Dividende, AgE, Steuerkorrektur,
+  Steuerkorrektur geschätzt); bei Dividende und AgE nutzt auch
+  `Produkt / Beschreibung` die Gruppenfarbe. `print_summary(..., use_color=...)`
+  verwendet dieselben Farben für die zugehörigen Zeilen der Gesamtrechnung.
+  Farbentscheidungen nutzen `display_sign()`, das
+  dieselbe 0,005-Schwelle wie die Formatierung hat (keine farbige 0,00-Zelle).
+  `display_change` ist die Differenz des angezeigten vorzeichenbehafteten Werts
+  zur Vorzeile (kann beim Wechsel von Guthaben zu Verlusttopf größer als der
+  Buchungsbetrag sein).
+- Nach der Ereignistabelle der Standardansicht (`calc`) und nach der
+  Detailtabelle des `--securities`-Laufs gibt `print_summary()` dieselbe
+  `Gesamtrechnung`-Hierarchie als Tabelle mit Beträgen links und Beschriftungen
+  rechts aus. Davor stehen zwei
+  Leerzeilen; die Überschrift `Gesamtrechnung` ist fett in `COLOR_TABLE_HEADER`
+  und hat keinen Doppelpunkt: links rechtsbündig ausgerichtete Beträge ohne `€`, rechts die
+  Beschriftungen; Unterpunkte (und Hinweiszeilen) beginnen mit dem Präfix
+  `- ` statt mit Leerzeichen-Einzug. Der Wertpapier-Block steht links, der
+  Steuerkorrekturen-Block rechts daneben; zwischen dem Ende des
+  Wertpapier-Textblocks und dem trennenden `|` liegen `SUMMARY_BLOCK_GAP` = 16
+  Leerzeichen (zwei Tab-Breiten). Der Dividenden-&-AgE-Block steht unter dem
+  Wertpapier-Block, sein Sigma-Zeichen ist vertikal mit dem der Wertpapiere
+  ausgerichtet. Die Blöcke sind durch Trennlinien aus `-` abgesetzt, die
+  mindestens bis zur rechten Kante der davor gedruckten Tabelle reichen
+  (`print_table()` gibt seine sichtbare Breite zurück, `print_summary(...,
+  table_width=...)` nutzt sie als Mindestbreite); vor dem letzten Block stehen
+  zwei Trennlinien direkt untereinander. Es gibt keine Leerzeilen zwischen den Zeilen und außen
+  keine `|`-Seitenkanten. Hauptwerte
+  färbt `sign_color()` grün/rot, Unterpunkte
+  (`style="sub"`) nutzen `COLOR_MUTED_GREEN`/`COLOR_MUTED_RED`. Gliederung:
+  Wertpapiere nach Produktgruppe (`security_category()`: `instrumentType`
+  stock/fund/derivative/crypto mit Titel-Fallback), gebuchte Steuerkorrekturen
+  nach Herkunft (`_tax_correction_breakdown()` aus den Attributionsquellen,
+  nicht zuordenbare Korrekturen unter `keine genaue Zuordnung möglich`, dazu
+  eine geschätzte Korrektur falls vorhanden) und
+  `_dividend_breakdown(history)` mit der Summe der Bruttosummen `Dividenden` und
+  `AgE`; `_dividend_product_totals(history)` summiert die Bruttobeträge je
+  Produkt (Titel und ISIN; bei mehreren ISINs je Titel wird die ISIN zur
+  Unterscheidung angehängt), die Unterpunkte `Dividenden` und `AgE` listen sie
+  in Klammern rechts (absteigend nach Betrag) und brechen lange Listen innerhalb
+  der Summary-Breite um (`wrap_product_items`); die drei obersten Summenwerte
+  (`Wertpapiere (Verkäufe/Tilgungen)`,
+  `Steuerkorrekturen (Rückerstattungen)` und `Dividenden & AgE (brutto)`)
+  stehen mit vorangestelltem `Σ = ` vor dem Betrag, die Unterpunkte nicht.
+  Die Wertpapier-Summe ist der realisierte Gewinn/Verlust, nicht der Erlös
+  (der Erlös steht nur in der Detailtabelle).
+  Es gibt keine summierte Kontrollzeile über alle Bestandteile. Der letzte
+  Block enthält die fett dargestellte Zeile `Verlustausgleichstopf` mit
+  Beschreibung, was positiv/negativ bedeutet; bei positivem Wert zeigt die
+  Summary zusätzlich `Gezahlte Gesamtsteuer auf Wertpapiere` (Summe der `tax`-Werte aus der
+  History: einbehaltene Steuern minus gebuchter Steuerkorrekturen, mindestens
+  0). Geschätzte, noch nicht gebuchte Korrekturen werden nicht abgezogen. Der
+  Wert kommt aus den Export-Events und kann leicht vom KESt-Wert des
+  Steuerreports abweichen (Quellensteuer-Anrechnung, Rundung). Die drei Zeilen
+  des positiven Abschlussblocks sind fett; der Text nach dem Topf-Wert nutzt
+  `COLOR_SUMMARY_POT`, der Text nach der Gesamtsteuer `COLOR_SUMMARY_TAX` und
+  der Gesamtsteuer-Wert nutzt dieselbe Farbe `COLOR_SUMMARY_TAX`.
+  Beide Ausgaben zeigen dieselbe Summary; die Breite der Trennlinien folgt der
+  jeweils davor gedruckten Tabelle.
+- Die Detailtabelle des `--securities`-Laufs (`Details pro Verkauf/Tilgung`) nutzt `Ereignis`
+  (`Verkauf`/`Tilgung`), `Produkt / Beschreibung` (Titel + ISIN, ohne Präfix),
+  `Stück`, `Erlös`, `Einstandskosten` (`cost_basis`: gleitender
+  Durchschnitt ohne Gebühren, inkl. AgE-Erhöhungen), `Gewinn / Verlust` und
+  `Steuer` (rechts neben `Gewinn / Verlust`); `Ereignis` nutzt die
+  Gruppenfarben für Verkauf/Tilgung; `Gewinn / Verlust` wird über
+  `cell_colors` und `display_sign()` grün/rot gefärbt.
 - Zahlen in Konsole und CSV nutzen Dezimalkomma (`format_number`,
   `format_signed`, `format_shares`); Produkt-/Ereignisnamen bleiben original.
 - `warnings` melden nur echte Datenprobleme (z. B. fehlenden Bestand), nicht den

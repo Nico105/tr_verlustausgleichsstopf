@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -615,14 +616,83 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     out = result.stdout
-    table_lines = [line for line in out.splitlines() if line.count("|") == 4]
-    assert len(table_lines) == 3  # header + sale + tax correction, no buy row
+    table_lines = [line for line in out.splitlines() if line.count("|") == 6]
+    assert len(table_lines) == 4  # header + sale + tax correction + total
     pipe_positions = [{i for i, char in enumerate(line) if char == "|"} for line in table_lines]
     assert all(positions == pipe_positions[0] for positions in pipe_positions)
-    assert "Steuerkorrektur" in out
+    assert "Ereignis" in table_lines[0]
+    assert "Produkt / Beschreibung" in table_lines[0]
+    assert "Steuer" in table_lines[0]
+    assert "T-Änderung" in table_lines[0]
+    assert "Verlusttopf" in table_lines[0]
+    assert "€" not in table_lines[0]
+    assert "(" not in table_lines[0]
+    assert not any(line.startswith("2026-01-01") for line in table_lines)
+    assert "Kauf" not in out
+    sale_line = next(line for line in table_lines if line.startswith("2026-02-01"))
+    sale_cells = [cell.strip() for cell in sale_line.split("|")]
+    assert sale_cells[1] == "Verkauf"
+    assert sale_cells[2] == "Musterzertifikat 12,50 $ (US0000000014)"
+    assert sale_cells[3:] == ["+20,00", "0", "+20,00", "+20,00"]
+    correction_line = next(line for line in table_lines if line.startswith("2026-03-01"))
+    correction_cells = [cell.strip() for cell in correction_line.split("|")]
+    assert correction_cells[1] == "Steuerkorrektur"
+    assert correction_cells[2] == "keine genaue Zuordnung möglich"
+    assert correction_cells[3:] == ["+5,50", "-5,50", "-", "+20,00"]
+    total_line = table_lines[-1]
+    total_cells = [cell.strip() for cell in total_line.split("|")]
+    assert total_cells == ["", "Gesamt", "Wertpapiere", "+20,00", "0", "-", "+20,00"]
+    lines = out.splitlines()
+    assert lines[0] == ""
+    assert lines[1] == "Topfrelevante Buchungen 2026:"
+    assert "(" not in lines[1]
+    assert lines[2].startswith("---") and "+" in lines[2]
+    total_index = lines.index(total_line)
+    assert lines[total_index + 1].startswith("---")
+    assert lines[total_index + 2] == ""
+    assert lines[total_index + 3] == ""
+    assert lines[total_index + 4] == "Gesamtrechnung"
+    assert "Gesamtrechnung:" not in out
+    assert sum(line.startswith("---") and "+" in line for line in lines) == 4
     assert "Musterzertifikat 12,50 $ (US0000000014)" in out  # product label stays original
     assert "+20,00" in out
-    assert "Gesamt (Verlustausgleich): 25,50 EUR" in out
+    assert "Σ =  20,00 | Wertpapiere (Verkäufe/Tilgungen)" in out
+    assert "20,00 | - Derivate/Zertifikate" in out
+    assert "Σ = 5,50 | Steuerkorrekturen (Rückerstattungen)" in out
+    assert "5,50 | - keine genaue Zuordnung möglich" in out
+    assert "Σ =   0,00 | Dividenden & AgE (brutto)" in out
+    assert "Gesamt (Verlustausgleich)" not in out
+    assert "+20,00 | Verlustausgleichstopf" in out
+    assert "0,00 | Gezahlte Gesamtsteuer auf Wertpapiere" in out
+    summary = out[out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")]
+    summary_lines = summary.splitlines()
+    assert "€" not in summary
+    assert "" not in summary_lines
+    border_lines = [line for line in summary_lines if line and set(line) == {"-"}]
+    assert len(border_lines) == 5
+    assert len({len(line) for line in border_lines}) == 1
+    summary_rows = [line for line in summary_lines if "|" in line]
+    assert summary_rows
+    assert all(line.count("|") in (1, 2, 3) for line in summary_rows)
+    assert all(not line.startswith("|") and not line.endswith("|") for line in summary_rows)
+    assert all(len(line) == len(border_lines[0]) for line in summary_rows)
+    assert len(border_lines[0]) >= len(lines[2])
+    security_line = next(
+        line for line in summary_rows if "Wertpapiere (Verkäufe/Tilgungen)" in line
+    )
+    dividend_line = next(line for line in summary_rows if "Dividenden & AgE (brutto)" in line)
+    assert "Steuerkorrekturen (Rückerstattungen)" in security_line
+    assert security_line.index("Σ") == dividend_line.index("Σ")
+    securities_label = "Wertpapiere (Verkäufe/Tilgungen)"
+    securities_text_end = security_line.index(securities_label) + len(securities_label)
+    block_pipe = security_line.index("|", securities_text_end)
+    assert block_pipe - securities_text_end == 17  # 16 spaces gap plus one before '|'
+    assert re.findall(r"Σ = +([-+]?\d[\d.,]*)", "\n".join(summary_rows)) == [
+        "20,00",
+        "5,50",
+        "0,00",
+    ]
+    assert "\x1b[" not in out
     csv_path = tmp_path / "CSV" / "verlusttopf_2026_sales.csv"
     assert csv_path.is_file()
     csv_text = csv_path.read_text(encoding="utf-8")
@@ -645,12 +715,57 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
         check=False,
     )
     assert default_result.returncode == 0, default_result.stderr
-    default_out = default_result.stdout
-    assert "Musterzertifikat 12,50 $ (US0000000014)" in default_out
-    assert "120,00" in default_out
-    assert "100,00" in default_out
-    assert "+20,00" in default_out
-    assert "Gesamt (Verlustausgleich): 25,50 EUR" in default_out
+    assert default_result.stdout == out
+
+
+def test_summary_hyphen_lines_match_table_width_and_block_gap(tmp_path, monkeypatch, capsys):
+    buy = make_event(
+        "buy",
+        isin="US0000000015",
+        shares=10,
+        price=10,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000015",
+        shares=10,
+        price=12,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    sell["title"] = "Sehr langes Musterzertifikat mit langem Namen"
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    summary_index = lines.index("Gesamtrechnung")
+    table_border = lines[2]
+    summary_lines = lines[summary_index:]
+    border_lines = [line for line in summary_lines if line and set(line) == {"-"}]
+    assert border_lines
+    assert len({len(line) for line in border_lines}) == 1
+    assert len(border_lines[0]) == len(table_border)
+    security_line = next(
+        line for line in summary_lines if "Wertpapiere (Verkäufe/Tilgungen)" in line
+    )
+    label = "Wertpapiere (Verkäufe/Tilgungen)"
+    text_end = security_line.index(label) + len(label)
+    block_pipe = security_line.index("|", text_end)
+    assert block_pipe - text_end == 17  # 16 spaces gap plus one before '|'
 
 
 def test_loss_pot_history_is_chronological():
@@ -842,6 +957,8 @@ def test_partial_sale_tax_refund_consumes_loss_pot():
     assert abs(history[-1]["pot_consumed"] - round(8.0 / 0.275, 2)) < 0.01
     assert abs(history[-1]["loss_pot"] - (250.0 - round(8.0 / 0.275, 2))) < 0.01
     assert abs(history[-1]["positive_balance"] - (100.0 - round(8.0 / 0.275, 2))) < 0.01
+    references = cv.tax_correction_references(trades, year=2026)
+    assert references[id(partial)] == "Verkauf: TEST, US0000000045, 02.01.2026"
 
 
 def test_us_dividend_with_foreign_withholding_consumes_loss_pot():
@@ -915,7 +1032,7 @@ def test_pending_tax_estimate_ignores_later_losses():
     assert entries == []
 
 
-def test_cli_list_prints_separator_and_positive_balance(tmp_path, monkeypatch, capsys):
+def test_cli_list_positive_balance_without_separator(tmp_path, monkeypatch, capsys):
     events = [
         make_event(
             "buy",
@@ -980,15 +1097,429 @@ def test_cli_list_prints_separator_and_positive_balance(tmp_path, monkeypatch, c
     cv.main()
     out = capsys.readouterr().out
     lines = out.splitlines()
-    separator = "Verlustausgleichstopf geleert, ab jetzt werden wieder Steuern gezahlt"
-    assert lines.count(separator) == 1
+    assert "Verlustausgleichstopf geleert" not in out
     gain_line = next(line for line in lines if line.startswith("2026-03-01"))
-    assert lines.index(gain_line) == lines.index(separator) + 1
-    assert gain_line.split("|")[-1].strip() == "110,00"
+    assert gain_line.split("|")[-1].strip() == "+110,00"
     div2_line = next(line for line in lines if line.startswith("2026-04-01"))
-    assert div2_line.split("|")[-1].strip() == "120,00"
+    assert div2_line.split("|")[-1].strip() == "+120,00"
     loss_line = next(line for line in lines if line.startswith("2026-05-02"))
-    assert loss_line.split("|")[-1].strip() == "50,00"
+    assert loss_line.split("|")[-1].strip() == "-50,00"
+
+
+def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys):
+    stock_buy = make_event(
+        "buy",
+        isin="US0000000060",
+        shares=1,
+        price=100,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    fund_buy = make_event(
+        "buy",
+        isin="IE000TEST060",
+        shares=1,
+        price=100,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    stock_sell_ev = make_event(
+        "sell",
+        isin="US0000000060",
+        shares=1,
+        price=200,
+        dt="2026-02-01T10:00:00.000+0000",
+        instrument_type="stock",
+    )
+    stock_sell_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "27,50 €"}}
+    )
+    fund_sell = make_event(
+        "sell",
+        isin="IE000TEST060",
+        shares=1,
+        price=80,
+        dt="2026-03-01T10:00:00.000+0000",
+        instrument_type="fund",
+    )
+    sale_correction = make_tax_correction_event(27.50, "2026-04-01T10:00:00.000+0000")
+    dividend = make_dividend_event(
+        isin="US0000000061",
+        net=7.25,
+        tax=2.75,
+        dt="2026-05-01T10:00:00.000+0000",
+        title="TESTDIV",
+    )
+    dividend_correction = make_tax_correction_event(1.25, "2026-05-02T10:00:00.000+0000")
+    age = make_dividend_event(
+        isin="IE000TEST061",
+        net=0.0,
+        tax=11.00,
+        dt="2026-06-01T10:00:00.000+0000",
+        title="TESTETF",
+        event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+        subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+    )
+    age_correction = make_tax_correction_event(11.00, "2026-06-02T10:00:00.000+0000")
+    events = [
+        stock_buy,
+        fund_buy,
+        stock_sell_ev,
+        fund_sell,
+        sale_correction,
+        dividend,
+        dividend_correction,
+        age,
+        age_correction,
+    ]
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps(events), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+
+    assert lines[0] == ""
+    assert lines[1] == (
+        f"{cv.ANSI_BOLD}{cv.COLOR_TABLE_HEADER}Topfrelevante Buchungen 2026:{cv.ANSI_RESET}"
+    )
+    assert "(" not in lines[1]
+    assert lines[2].startswith("---") and "+" in lines[2]
+    event_header = next(line for line in lines if "Datum" in line and "Ereignis" in line)
+    assert [cell.strip() for cell in event_header.split("|")] == [
+        f"{cv.COLOR_TABLE_HEADER}{label}{cv.ANSI_RESET}"
+        for label in (
+            "Datum",
+            "Ereignis",
+            "Produkt / Beschreibung",
+            "Betrag",
+            "Steuer",
+            "T-Änderung",
+            "Verlusttopf",
+        )
+    ]
+    assert "Kauf" not in out
+    assert not any(line.startswith("2026-01-01") for line in lines)
+    sale_color = cv.COLOR_EVENT_SALE
+    redemption_color = cv.COLOR_EVENT_REDEMPTION
+    dividend_color = cv.COLOR_EVENT_DIVIDEND
+    age_color = cv.COLOR_EVENT_AGE
+    tax_color = cv.COLOR_EVENT_TAX
+    stock_line = next(line for line in lines if line.startswith("2026-02-01"))
+    assert stock_line.count(f"{cv.COLOR_GREEN}+100,00{cv.ANSI_RESET}") == 2
+    assert stock_line.count(f"{cv.COLOR_MUTED_GREEN}+100,00{cv.ANSI_RESET}") == 1
+    stock_cells = [cell.strip() for cell in stock_line.split("|")]
+    assert stock_cells[1] == f"{sale_color}Verkauf{cv.ANSI_RESET}"
+    assert stock_cells[2] == "TEST (US0000000060)"
+    fund_line = next(line for line in lines if line.startswith("2026-03-01"))
+    assert fund_line.count(f"{cv.COLOR_RED}-20,00{cv.ANSI_RESET}") == 2
+    assert fund_line.count(f"{cv.COLOR_MUTED_RED}-120,00{cv.ANSI_RESET}") == 1
+    fund_cells = [cell.strip() for cell in fund_line.split("|")]
+    assert fund_cells[1] == f"{sale_color}Verkauf{cv.ANSI_RESET}"
+    assert fund_cells[2] == "TEST (IE000TEST060)"
+    correction_line = next(line for line in lines if line.startswith("2026-04-01"))
+    assert f"{cv.COLOR_GREEN}+27,50{cv.ANSI_RESET}" in correction_line
+    assert f"{cv.COLOR_MUTED_GREEN}+100,00{cv.ANSI_RESET}" in correction_line
+    assert f"{cv.COLOR_GREEN}+80,00{cv.ANSI_RESET}" in correction_line
+    correction_cells = [cell.strip() for cell in correction_line.split("|")]
+    assert correction_cells[1] == f"{tax_color}Steuerkorrektur{cv.ANSI_RESET}"
+    assert correction_cells[2] == "Verkauf: TEST, US0000000060, 01.02.2026"
+    assert correction_cells[4] == f"{cv.COLOR_MUTED_GREEN}-27,50{cv.ANSI_RESET}"
+    assert "+100,00" in correction_cells[5]
+    dividend_correction_line = next(line for line in lines if line.startswith("2026-05-02"))
+    dividend_correction_cells = [cell.strip() for cell in dividend_correction_line.split("|")]
+    assert dividend_correction_cells[4] == f"{cv.COLOR_MUTED_GREEN}-1,25{cv.ANSI_RESET}"
+    age_correction_line = next(line for line in lines if line.startswith("2026-06-02"))
+    age_correction_cells = [cell.strip() for cell in age_correction_line.split("|")]
+    assert age_correction_cells[4] == f"{cv.COLOR_MUTED_GREEN}-11,00{cv.ANSI_RESET}"
+    dividend_line = next(line for line in lines if line.startswith("2026-05-01"))
+    dividend_cells = [cell.strip() for cell in dividend_line.split("|")]
+    assert dividend_cells[1] == f"{dividend_color}Dividende{cv.ANSI_RESET}"
+    assert dividend_cells[2] == f"{dividend_color}TESTDIV, 01.05.2026{cv.ANSI_RESET}"
+    assert dividend_cells[4] == "2,75"
+    age_line = next(line for line in lines if line.startswith("2026-06-01"))
+    age_cells = [cell.strip() for cell in age_line.split("|")]
+    assert age_cells[1] == f"{age_color}AgE{cv.ANSI_RESET}"
+    assert age_cells[2] == f"{age_color}TESTETF, 01.06.2026{cv.ANSI_RESET}"
+
+    assert (
+        f"{cv.COLOR_GREEN}Σ =   80,00{cv.ANSI_RESET} | Wertpapiere ({sale_color}Verkäufe"
+        f"{cv.ANSI_RESET}/{redemption_color}Tilgungen{cv.ANSI_RESET})" in out
+    )
+    assert f"{cv.COLOR_MUTED_RED}     -20,00{cv.ANSI_RESET} | - ETF/Fonds" in out
+    assert f"{cv.COLOR_MUTED_GREEN}     100,00{cv.ANSI_RESET} | - Aktien" in out
+    assert (
+        f"{cv.COLOR_GREEN}Σ = 39,75{cv.ANSI_RESET} | "
+        f"{tax_color}Steuerkorrekturen (Rückerstattungen){cv.ANSI_RESET}" in out
+    )
+    assert (
+        f"{cv.COLOR_MUTED_GREEN}    27,50{cv.ANSI_RESET} | - "
+        f"{sale_color}aus Verkäufen{cv.ANSI_RESET}" in out
+    )
+    assert (
+        f"{cv.COLOR_MUTED_GREEN}     1,25{cv.ANSI_RESET} | - "
+        f"{dividend_color}aus Dividenden{cv.ANSI_RESET}" in out
+    )
+    assert f"- {dividend_color}Dividenden{cv.ANSI_RESET} (TESTDIV 10,00)" in out
+    assert f"- {age_color}AgE{cv.ANSI_RESET} (TESTETF 40,00)" in out
+    assert (
+        f"{cv.COLOR_MUTED_GREEN}    11,00{cv.ANSI_RESET} | - {age_color}aus AgE{cv.ANSI_RESET}"
+        in out
+    )
+    assert (
+        f"{cv.COLOR_GREEN}Σ =   50,00{cv.ANSI_RESET} | "
+        f"{dividend_color}Dividenden{cv.ANSI_RESET} & {age_color}AgE{cv.ANSI_RESET} (brutto)" in out
+    )
+    assert (
+        f"{cv.COLOR_MUTED_GREEN}      10,00{cv.ANSI_RESET} | - "
+        f"{dividend_color}Dividenden{cv.ANSI_RESET}" in out
+    )
+    assert (
+        f"{cv.COLOR_MUTED_GREEN}      40,00{cv.ANSI_RESET} | - {age_color}AgE{cv.ANSI_RESET}" in out
+    )
+    assert "Gesamt (Verlustausgleich)" not in out
+    assert (
+        f"{cv.ANSI_BOLD}{cv.COLOR_GREEN}    +130,00{cv.ANSI_RESET} | "
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Verlustausgleichstopf{cv.ANSI_RESET}" in out
+    )
+    assert (
+        f"- {cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Positiv => versteuertes "
+        '"Guthaben"; verrechenbar mit nachfolgenden Verlusten => '
+        f"Steuerrückerstattungen.{cv.ANSI_RESET}" in out
+    )
+    assert (
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}       1,50{cv.ANSI_RESET} | "
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}Gezahlte Gesamtsteuer auf Wertpapiere"
+        f"{cv.ANSI_RESET}" in out
+    )
+    topf_line = next(line for line in lines if "Verlustausgleichstopf" in line)
+    topf_index = lines.index(topf_line)
+    assert lines[topf_index - 1].startswith("---")
+    assert lines[topf_index - 2].startswith("---")
+    assert not lines[topf_index - 3].startswith("---")
+    total_line = next(line for line in lines if "| Gesamt" in line and line.count("|") == 6)
+    total_cells = [cell.strip() for cell in total_line.split("|")]
+    assert total_cells[0] == ""
+    assert total_cells[1] == "Gesamt"
+    assert total_cells[2] == "Wertpapiere"
+    assert total_cells[3] == f"{cv.ANSI_BOLD}{cv.COLOR_GREEN}+80,00{cv.ANSI_RESET}"
+    assert total_cells[4] == f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}1,50{cv.ANSI_RESET}"
+    assert total_cells[5] == "-"
+    assert total_cells[6] == f"{cv.ANSI_BOLD}{cv.COLOR_GREEN}+130,00{cv.ANSI_RESET}"
+    steuer_sum = 0.0
+    for line in lines:
+        if line[:4].isdigit() and line.count("|") == 6:
+            tax_cell = re.sub(r"\x1b\[[0-9;]*m", "", line.split("|")[4]).strip()
+            if tax_cell != "-":
+                steuer_sum += float(tax_cell.replace(".", "").replace(",", "."))
+    assert steuer_sum == 1.50
+    total_index = lines.index(total_line)
+    assert lines[total_index - 1].startswith("---")
+    assert lines[total_index + 1].startswith("---")
+    assert lines[total_index + 2] == ""
+    assert lines[total_index + 3] == ""
+    assert lines[total_index + 4] == (
+        f"{cv.ANSI_BOLD}{cv.COLOR_TABLE_HEADER}Gesamtrechnung{cv.ANSI_RESET}"
+    )
+    assert "Gesamtrechnung:" not in re.sub(r"\x1b\[[0-9;]*m", "", out)
+    last_event_cells = [cell.strip() for cell in lines[total_index - 2].split("|")]
+    assert last_event_cells[6] == f"{cv.ANSI_BOLD}{cv.COLOR_GREEN}+130,00{cv.ANSI_RESET}"
+
+    summary_lines = out[
+        out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")
+    ].splitlines()
+    visible_lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in summary_lines]
+    assert "€" not in "\n".join(visible_lines)
+    assert "" not in visible_lines
+    border_lines = [line for line in visible_lines if line and set(line) == {"-"}]
+    assert len(border_lines) == 5
+    assert len({len(line) for line in border_lines}) == 1
+    row_lines = [line for line in visible_lines if "|" in line]
+    assert row_lines
+    assert all(line.count("|") in (1, 2, 3) for line in row_lines)
+    assert all(not line.startswith("|") and not line.endswith("|") for line in row_lines)
+    assert all(len(line) == len(border_lines[0]) for line in row_lines)
+    security_line = next(line for line in row_lines if "Wertpapiere (Verkäufe/Tilgungen)" in line)
+    tax_line = next(line for line in row_lines if "Steuerkorrekturen (Rückerstattungen)" in line)
+    dividend_line = next(line for line in row_lines if "Dividenden & AgE (brutto)" in line)
+    assert security_line == tax_line
+    assert security_line.index("Σ") == dividend_line.index("Σ")
+    assert re.findall(r"Σ = +([-+]?\d[\d.,]*)", "\n".join(row_lines)) == [
+        "80,00",
+        "39,75",
+        "50,00",
+    ]
+
+    list_summary = out[out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--securities",
+        ],
+    )
+    cv.main()
+    normal_out = capsys.readouterr().out
+    normal_summary = normal_out[
+        normal_out.index("Gesamtrechnung") : normal_out.index("\n\nCSV gespeichert:")
+    ]
+    assert normal_summary == list_summary
+    assert "Details pro Verkauf/Tilgung:" in normal_out
+    assert normal_out.index("Details pro Verkauf/Tilgung:") < normal_out.index("Gesamtrechnung")
+    normal_lines = normal_out.splitlines()
+    assert normal_lines[0] == ""
+    assert normal_lines[1] == (
+        f"{cv.ANSI_BOLD}{cv.COLOR_TABLE_HEADER}Realisierte Gewinne/Verluste 2026{cv.ANSI_RESET}"
+    )
+    assert normal_lines[2] == (
+        f"{cv.ANSI_BOLD}{cv.COLOR_TABLE_HEADER}Details pro Verkauf/Tilgung:{cv.ANSI_RESET}"
+    )
+    assert normal_lines[3].startswith("---") and "+" in normal_lines[3]
+    detail_header = next(line for line in normal_lines if "Datum" in line and "Ereignis" in line)
+    assert [cell.strip() for cell in detail_header.split("|")] == [
+        f"{cv.COLOR_TABLE_HEADER}{label}{cv.ANSI_RESET}"
+        for label in (
+            "Datum",
+            "Ereignis",
+            "Produkt / Beschreibung",
+            "Stück",
+            "Erlös",
+            "Einstandskosten",
+            "Gewinn / Verlust",
+            "Steuer",
+        )
+    ]
+    assert "Produkt / Beschreibung" in detail_header
+    assert "Einstandskosten" in detail_header
+    assert "Gewinn / Verlust" in detail_header
+    assert "Steuer" in detail_header
+    assert "PnL" not in detail_header
+    assert "€" not in detail_header
+    assert "(" not in detail_header
+    stock_detail_line = next(
+        line for line in normal_out.splitlines() if line.startswith("2026-02-01")
+    )
+    stock_detail_cells = [cell.strip() for cell in stock_detail_line.split("|")]
+    assert stock_detail_cells[1] == f"{sale_color}Verkauf{cv.ANSI_RESET}"
+    assert stock_detail_cells[2] == "TEST (US0000000060)"
+    assert stock_detail_cells[5] == "100,00"
+    assert stock_detail_cells[6] == f"{cv.COLOR_GREEN}+100,00{cv.ANSI_RESET}"
+    assert stock_detail_cells[7] == "27,50"
+    assert stock_detail_line.count(f"{cv.COLOR_GREEN}+100,00{cv.ANSI_RESET}") == 1
+
+
+def test_summary_dividend_block_lists_product_amounts(tmp_path, monkeypatch, capsys):
+    events = [
+        make_event(
+            "buy",
+            isin="IE000TEST090",
+            shares=1,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        ),
+        make_dividend_event(title="ALPHA", net=7.25, tax=2.75, dt="2026-02-01T10:00:00.000+0000"),
+        make_dividend_event(title="ALPHA", net=3.63, tax=1.37, dt="2026-03-01T10:00:00.000+0000"),
+        make_dividend_event(title="BETA", net=5.50, tax=2.00, dt="2026-04-01T10:00:00.000+0000"),
+        make_dividend_event(title="GAMMA", net=2.20, tax=0.80, dt="2026-05-01T10:00:00.000+0000"),
+        make_dividend_event(title="DELTA", net=1.50, tax=0.50, dt="2026-06-01T10:00:00.000+0000"),
+        make_dividend_event(title="EPSILON", net=0.75, tax=0.25, dt="2026-07-01T10:00:00.000+0000"),
+        make_dividend_event(title="ZETA", net=0.36, tax=0.14, dt="2026-08-01T10:00:00.000+0000"),
+        make_dividend_event(
+            title="LONG DIVIDEND NAME",
+            net=0.07,
+            tax=0.03,
+            dt="2026-09-01T10:00:00.000+0000",
+        ),
+        make_dividend_event(
+            title="GAMMA ETF",
+            isin="IE000TEST090",
+            net=0.0,
+            tax=11.00,
+            dt="2026-10-01T10:00:00.000+0000",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        ),
+    ]
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps(events), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Σ =  69,10 | Dividenden & AgE (brutto)" in out
+    labels = re.sub(
+        r"\s+",
+        " ",
+        " ".join(line.split("|", 1)[1] for line in out.splitlines() if "|" in line),
+    )
+    assert (
+        "- Dividenden (ALPHA 15,00; BETA 7,50; GAMMA 3,00; DELTA 2,00; "
+        "EPSILON 1,00; ZETA 0,50; LONG DIVIDEND NAME 0,10)" in labels
+    )
+    assert "- AgE (GAMMA ETF 40,00)" in labels
+    summary = out[out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")]
+    summary_lines = summary.splitlines()
+    border_lines = [line for line in summary_lines if line and set(line) == {"-"}]
+    assert border_lines
+    body_lines = [line for line in summary_lines[1:] if line]
+    assert body_lines
+    assert all(len(line) == len(border_lines[0]) for line in body_lines)
+
+
+def test_dividend_product_totals_disambiguates_same_title_by_isin():
+    first = parse_ok(
+        make_dividend_event(
+            title="SAME",
+            isin="US0000000020",
+            net=9.0,
+            tax=1.0,
+            dt="2026-02-01T10:00:00.000+0000",
+        )
+    )
+    second = parse_ok(
+        make_dividend_event(
+            title="SAME",
+            isin="US0000000021",
+            net=4.5,
+            tax=0.5,
+            dt="2026-03-01T10:00:00.000+0000",
+        )
+    )
+    history = cv.build_loss_pot_history([first, second], year=2026)
+    assert cv._dividend_product_totals(history) == {
+        "Dividenden": {
+            "SAME (US0000000020)": 10.0,
+            "SAME (US0000000021)": 5.0,
+        },
+        "AgE": {},
+    }
 
 
 def make_dividend_event(
@@ -1276,7 +1807,6 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
             str(events_path),
             "--year",
             "2026",
-            "--list",
         ],
         capture_output=True,
         text=True,
@@ -1287,9 +1817,20 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     out = result.stdout
-    assert "Steuerkorrektur (geschätzt): TESTDIV (US0000000020)" in out
-    assert "Steuerkorrektur (geschätzt): 1,25 EUR" in out
-    assert "Gesamt (Verlustausgleich): -98,75 EUR" in out
+    assert "Topfrelevante Buchungen" in out
+    estimate_line = next(
+        line
+        for line in out.splitlines()
+        if line.startswith("2026-02-01") and "Steuerkorrektur (geschätzt)" in line
+    )
+    estimate_cells = [cell.strip() for cell in estimate_line.split("|")]
+    assert estimate_cells[1] == "Steuerkorrektur (geschätzt)"
+    assert estimate_cells[2] == "TESTDIV (US0000000020)"
+    assert estimate_cells[3:] == ["+1,25", "-", "-", "-90,00"]
+    assert "1,25 | Steuerkorrektur (geschätzt, noch nicht gebucht)" in out
+    assert "Gesamt (Verlustausgleich)" not in out
+    assert "-90,00 | Verlustausgleichstopf" in out
+    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in out
     csv_path = tmp_path / "CSV" / "verlusttopf_2026_sales.csv"
     assert csv_path.is_file()
     csv_text = csv_path.read_text(encoding="utf-8")
@@ -1297,7 +1838,7 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
     assert "Steuerkorrektur" not in csv_text
     assert not (tmp_path / "verlusttopf_2026_sales.csv").exists()
 
-    default_result = subprocess.run(
+    details_result = subprocess.run(
         [
             sys.executable,
             str(ROOT / "compute_avg_cost.py"),
@@ -1305,6 +1846,7 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
             str(events_path),
             "--year",
             "2026",
+            "--sec",
         ],
         capture_output=True,
         text=True,
@@ -1313,9 +1855,21 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
         cwd=tmp_path,
         check=False,
     )
-    assert default_result.returncode == 0, default_result.stderr
-    assert "Steuerkorrektur (geschätzt): 1,25 EUR" in default_result.stdout
-    assert "Gesamt (Verlustausgleich): -98,75 EUR" in default_result.stdout
+    assert details_result.returncode == 0, details_result.stderr
+    assert "1,25 | Steuerkorrektur (geschätzt, noch nicht gebucht)" in details_result.stdout
+    assert "Gesamt (Verlustausgleich)" not in details_result.stdout
+    assert "-90,00 | Verlustausgleichstopf" in details_result.stdout
+    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in details_result.stdout
+    assert "Details pro Verkauf/Tilgung:" in details_result.stdout
+    detail_line = next(
+        line for line in details_result.stdout.splitlines() if line.startswith("2026-01-02")
+    )
+    detail_cells = [cell.strip() for cell in detail_line.split("|")]
+    assert detail_cells[1] == "Verkauf"
+    assert detail_cells[2] == "TEST (US0000000020)"
+    assert detail_cells[5] == "1000,00"
+    assert detail_cells[6] == "-100,00"
+    assert detail_cells[7] == "0"
 
 
 def test_short_commands_use_project_local_pytr(tmp_path):
@@ -1456,9 +2010,7 @@ def test_tax_correction_reference_links_booked_age_correction():
     )
     tax_entries = [entry for entry in entries if entry["kind"] == "tax"]
     assert len(tax_entries) == 1
-    assert cv.entry_label(tax_entries[0]) == (
-        "Steuerkorrektur (Ausschüttungsgleiche Erträge: TESTETF, 17.12.2026)"
-    )
+    assert cv.entry_label(tax_entries[0]) == ("Steuerkorrektur (AgE: TESTETF, 17.12.2026)")
 
 
 def test_shared_tax_attribution_keeps_display_and_estimate_consistent():
@@ -1605,7 +2157,7 @@ def test_tax_correction_reference_crosses_year_boundary():
     )
     correction = parse_ok(make_tax_correction_event(27.5, "2026-01-02T10:00:00.000+0000"))
     refs = cv.tax_correction_references([buy, age, correction], year=2026)
-    assert refs[id(correction)] == "Ausschüttungsgleiche Erträge: TESTETF, 30.12.2025"
+    assert refs[id(correction)] == "AgE: TESTETF, 30.12.2025"
 
 
 def test_cli_list_shows_tax_correction_reference(tmp_path):
@@ -1648,7 +2200,13 @@ def test_cli_list_shows_tax_correction_reference(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "Steuerkorrektur (Ausschüttungsgleiche Erträge: TESTETF, 17.12.2026)" in result.stdout
+    correction_line = next(
+        line for line in result.stdout.splitlines() if line.startswith("2026-12-18")
+    )
+    correction_cells = [cell.strip() for cell in correction_line.split("|")]
+    assert correction_cells[1] == "Steuerkorrektur"
+    assert correction_cells[2] == "AgE: TESTETF, 17.12.2026"
+    assert correction_cells[4] == "-198,60"
 
 
 def test_cli_attributes_tax_corrections_once(tmp_path, monkeypatch):
@@ -1694,6 +2252,432 @@ def test_cli_attributes_tax_corrections_once(tmp_path, monkeypatch):
     )
     cv.main()
     assert calls == [2026]
+
+
+def test_cli_uses_patched_wrapper_dependencies(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cv, "load_trades", lambda path: [])
+    monkeypatch.setattr(cv, "CSV_DIR", tmp_path / "CSV")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            "missing.json",
+            "--year",
+            "2026",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Topfrelevante Buchungen" in out
+    assert "Details pro Verkauf/Tilgung:" not in out
+    assert "Gesamt (Verlustausgleich)" not in out
+    assert "0,00 | Verlustausgleichstopf" in out
+    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in out
+    assert (tmp_path / "CSV" / "verlusttopf_2026_sales.csv").exists()
+
+
+def test_cli_list_excludes_savings_plan_and_saveback(
+    tmp_path, monkeypatch, capsys, anonymized_test_data
+):
+    events = [
+        anonymized_test_data["events"]["savings_plan"],
+        anonymized_test_data["events"]["saveback"],
+    ]
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps(events), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert out.startswith("\nTopfrelevante Buchungen 2026:\n")
+    assert "(ohne Käufe, inkl. Steuerkorrekturen)" not in out
+    assert "(keine Einträge)" in out
+    assert "Kauf" not in out
+
+
+def test_tax_correction_breakdown_classifies_redemption_source():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000070",
+            shares=1,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000070",
+            shares=1,
+            price=120,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    sell["redemption"] = True
+    sell["tax"] = 5.5
+    correction = parse_ok(make_tax_correction_event(5.5, "2026-01-03T10:00:00.000+0000"))
+    trades = [buy, sell, correction]
+    attribution = cv._attribute_tax_corrections(trades, 2026)
+    references = cv.tax_correction_references(trades, 2026)
+    assert references[id(correction)] == "Tilgung: TEST, US0000000070, 02.01.2026"
+    breakdown = cv._tax_correction_breakdown(trades, 2026, attribution)
+    assert breakdown == {"aus Tilgungen": 5.5}
+
+
+def test_display_sign_matches_formatted_zero_threshold():
+    assert cv.format_signed_cell(0.004) == "0,00"
+    assert cv.format_signed_cell(-0.004) == "0,00"
+    assert cv.format_tax_cell(0.004) == "0"
+    assert cv.format_tax_cell(-0.004) == "0"
+    assert cv.display_sign(0.004) == 0
+    assert cv.display_sign(-0.004) == 0
+    assert cv.display_sign(0.005) == 1
+    assert cv.display_sign(-0.005) == -1
+    assert cv.sign_color(1) == cv.COLOR_GREEN
+    assert cv.sign_color(-1) == cv.COLOR_RED
+    assert cv.sign_color(0.004) is None
+    assert cv.sign_color(1, cv.COLOR_MUTED_GREEN, cv.COLOR_MUTED_RED) == cv.COLOR_MUTED_GREEN
+    assert (
+        cv.security_category({"kind": "sale", "title": "Unbekannt", "instrument_type": "unbekannt"})
+        == "Sonstige"
+    )
+    assert (
+        cv.security_category({"kind": "sale", "title": "Long 10 $", "instrument_type": None})
+        == "Derivate/Zertifikate"
+    )
+
+
+def test_details_calc_redemption_and_negative_pot(tmp_path, monkeypatch, capsys):
+    buy = make_event(
+        "buy",
+        isin="DE000TEST070",
+        shares=1,
+        price=120,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    redemption = make_event(
+        "sell",
+        isin="DE000TEST070",
+        shares=1,
+        price=100,
+        fee=0,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    redemption["eventType"] = "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND"
+    redemption["subtitle"] = "Tilgung"
+    redemption["amount"] = {"currency": "EUR", "value": 100.0, "fractionDigits": 2}
+    redemption["details"]["sections"][1]["data"] = [
+        {"title": "Aktien entfernt", "detail": {"text": "1"}},
+        {"title": "Bruttoertrag", "detail": {"text": "100,00"}},
+        {"title": "Steuer", "detail": {"text": "0,00"}},
+        {"title": "Gesamt", "detail": {"text": "100,00"}},
+    ]
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, redemption]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--securities",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Details pro Verkauf/Tilgung:" in out
+    lines = out.splitlines()
+    detail_line = next(line for line in lines if line.startswith("2026-02-01"))
+    assert lines[lines.index(detail_line) + 1].startswith("---")
+    detail_cells = [cell.strip() for cell in detail_line.split("|")]
+    assert detail_cells[1] == "Tilgung"
+    assert detail_cells[2] == "TEST (DE000TEST070)"
+    assert detail_cells[5] == "120,00"
+    assert detail_cells[6] == "-20,00"
+    assert detail_cells[7] == "0"
+    assert "-20,00 | Verlustausgleichstopf" in out
+    assert "Negativ => nachfolgende Gewinne sind bis zu diesem Betrag steuerfrei." in out
+    assert "\x1b[" not in out
+
+
+def test_cli_colors_tilgung_tax_estimate_and_age_warning_euro(tmp_path, monkeypatch, capsys):
+    stock_buy = make_event(
+        "buy",
+        isin="US0000000080",
+        shares=10,
+        price=100,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    loss_sell = make_event(
+        "sell",
+        isin="US0000000080",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    redemption_buy = make_event(
+        "buy",
+        isin="DE000TEST080",
+        shares=1,
+        price=120,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    redemption = make_event(
+        "sell",
+        isin="DE000TEST080",
+        shares=1,
+        price=100,
+        fee=0,
+        dt="2026-02-15T10:00:00.000+0000",
+    )
+    redemption["eventType"] = "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND"
+    redemption["subtitle"] = "Tilgung"
+    redemption["amount"] = {"currency": "EUR", "value": 100.0, "fractionDigits": 2}
+    redemption["details"]["sections"][1]["data"] = [
+        {"title": "Aktien entfernt", "detail": {"text": "1"}},
+        {"title": "Bruttoertrag", "detail": {"text": "100,00"}},
+        {"title": "Steuer", "detail": {"text": "0,00"}},
+        {"title": "Gesamt", "detail": {"text": "100,00"}},
+    ]
+    dividend = make_dividend_event(
+        isin="US0000000081",
+        net=7.25,
+        tax=2.75,
+        dt="2026-03-01T10:00:00.000+0000",
+        title="TESTDIV",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(
+        json.dumps([stock_buy, redemption_buy, loss_sell, redemption, dividend]),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    tilgung_line = next(line for line in lines if line.startswith("2026-02-15"))
+    tilgung_cells = [cell.strip() for cell in tilgung_line.split("|")]
+    assert tilgung_cells[1] == f"{cv.COLOR_EVENT_REDEMPTION}Tilgung{cv.ANSI_RESET}"
+    estimate_line = next(
+        line for line in lines if line.startswith("2026-03-01") and "geschätzt" in line
+    )
+    estimate_cells = [cell.strip() for cell in estimate_line.split("|")]
+    assert (
+        estimate_cells[1]
+        == f"{cv.COLOR_EVENT_TAX_ESTIMATE}Steuerkorrektur (geschätzt){cv.ANSI_RESET}"
+    )
+    assert estimate_cells[4] == "-"
+    assert (
+        f"{cv.COLOR_GREEN}    1,25{cv.ANSI_RESET} | "
+        f"{cv.COLOR_EVENT_TAX_ESTIMATE}Steuerkorrektur (geschätzt, noch nicht gebucht)"
+        f"{cv.ANSI_RESET}" in out
+    )
+
+    age = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST080",
+            net=0.0,
+            tax=11.0,
+            dt="2026-04-01T10:00:00.000+0000",
+            title="TESTETF",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        )
+    )
+    _, _, warnings = cv.avg_realized([age], year=2026)
+    assert warnings == [
+        "Kein Bestand für TESTETF (IE000TEST080) – AgE 40,00 € konnte "
+        "nicht den Anschaffungskosten hinzugerechnet werden."
+    ]
+
+
+def test_summary_negative_block_is_bold_red_and_cyan(tmp_path, monkeypatch, capsys):
+    buy = make_event(
+        "buy",
+        isin="US0000000090",
+        shares=1,
+        price=100,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000090",
+        shares=1,
+        price=80,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert (
+        f"{cv.ANSI_BOLD}{cv.COLOR_RED}    -20,00{cv.ANSI_RESET} | "
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}Verlustausgleichstopf{cv.ANSI_RESET}" in out
+    )
+    assert (
+        f"| - {cv.ANSI_BOLD}{cv.COLOR_SUMMARY_POT}"
+        "Negativ => nachfolgende Gewinne sind bis zu diesem Betrag steuerfrei."
+        f"{cv.ANSI_RESET}" in out
+    )
+    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in out
+    lines = out.splitlines()
+    total_line = next(line for line in lines if "| Gesamt" in line and line.count("|") == 6)
+    total_cells = [cell.strip() for cell in total_line.split("|")]
+    assert total_cells == [
+        "",
+        "Gesamt",
+        "Wertpapiere",
+        f"{cv.ANSI_BOLD}{cv.COLOR_RED}-20,00{cv.ANSI_RESET}",
+        f"{cv.ANSI_BOLD}{cv.COLOR_SUMMARY_TAX}0{cv.ANSI_RESET}",
+        "-",
+        f"{cv.ANSI_BOLD}{cv.COLOR_RED}-20,00{cv.ANSI_RESET}",
+    ]
+    total_index = lines.index(total_line)
+    assert lines[total_index - 1].startswith("---")
+    assert lines[total_index + 1].startswith("---")
+    last_event_cells = [cell.strip() for cell in lines[total_index - 2].split("|")]
+    assert last_event_cells[6] == f"{cv.ANSI_BOLD}{cv.COLOR_RED}-20,00{cv.ANSI_RESET}"
+
+
+def test_details_and_list_flags_are_mutually_exclusive(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            "missing.json",
+            "--list",
+            "--securities",
+        ],
+    )
+    try:
+        cv.main()
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("expected argparse conflict")
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_securities_alias_sec_and_removed_details_flag(tmp_path, monkeypatch, capsys):
+    events_path = tmp_path / "events.json"
+    events_path.write_text("[]", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--sec",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Realisierte Gewinne/Verluste 2026" in out
+    assert "Details pro Verkauf/Tilgung:" in out
+    assert "Topfrelevante Buchungen" not in out
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--details",
+        ],
+    )
+    try:
+        cv.main()
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("expected argparse error for --details")
+    assert "unrecognized arguments: --details" in capsys.readouterr().err
+
+
+def test_details_calc_empty_table(tmp_path, monkeypatch, capsys):
+    events_path = tmp_path / "events.json"
+    events_path.write_text("[]", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--securities",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Details pro Verkauf/Tilgung:" in out
+    assert "(keine Einträge)" in out
+    assert "Gesamt (Verlustausgleich)" not in out
+    assert "0,00 | Verlustausgleichstopf" in out
+    assert "| - (keine Wertpapiere)" in out
+    assert "| - Ausgeglichen" in out
+    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in out
 
 
 def test_pytr_spec_uses_pr_392_merge_ref():

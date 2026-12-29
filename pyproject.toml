@@ -27,4 +27,4 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "PLW", "RUF"]
 ignore = ["RUF001", "RUF003"]
 
 [tool.pyright]
-include = ["compute_avg_cost.py", "tests"]
+include = ["compute_avg_cost.py", "verlusttopf", "tests"]
