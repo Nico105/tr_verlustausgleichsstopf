@@ -615,7 +615,7 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     out = result.stdout
-    table_lines = [line for line in out.splitlines() if line.count("|") == 2]
+    table_lines = [line for line in out.splitlines() if line.count("|") == 4]
     assert len(table_lines) == 3  # header + sale + tax correction, no buy row
     pipe_positions = [{i for i, char in enumerate(line) if char == "|"} for line in table_lines]
     assert all(positions == pipe_positions[0] for positions in pipe_positions)
@@ -651,6 +651,344 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     assert "100,00" in default_out
     assert "+20,00" in default_out
     assert "Gesamt (Verlustausgleich): 25,50 EUR" in default_out
+
+
+def test_loss_pot_history_is_chronological():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000030",
+            shares=10,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000030",
+            shares=10,
+            price=90,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    div1 = parse_ok(make_dividend_event(dt="2026-02-01T10:00:00.000+0000"))
+    buy_gain = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000031",
+            shares=1,
+            price=100,
+            dt="2026-02-02T10:00:00.000+0000",
+        )
+    )
+    sell_gain = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000031",
+            shares=1,
+            price=300,
+            dt="2026-03-01T10:00:00.000+0000",
+        )
+    )
+    div2 = parse_ok(make_dividend_event(dt="2026-04-01T10:00:00.000+0000"))
+    buy_loss = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000032",
+            shares=1,
+            price=100,
+            dt="2026-05-01T10:00:00.000+0000",
+        )
+    )
+    sell_loss = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000032",
+            shares=1,
+            price=50,
+            dt="2026-05-02T10:00:00.000+0000",
+        )
+    )
+    history = cv.build_loss_pot_history(
+        [buy, sell, div1, buy_gain, sell_gain, div2, buy_loss, sell_loss], year=2026
+    )
+    assert [row["kind"] for row in history] == ["sale", "dividend", "sale", "dividend", "sale"]
+    assert abs(history[0]["display_pot"] - 100.0) < 1e-6
+    assert abs(history[1]["pot_effect"] + 10.0) < 1e-6
+    assert abs(history[1]["display_pot"] - 90.0) < 1e-6
+    assert abs(history[2]["pot_effect"] + 90.0) < 1e-6
+    assert history[2]["pot_emptied"] is True
+    assert abs(history[2]["loss_pot"]) < 1e-6
+    assert abs(history[2]["positive_balance"] - 110.0) < 1e-6
+    assert abs(history[2]["display_pot"] - 110.0) < 1e-6
+    assert abs(history[3]["pot_effect"]) < 1e-6
+    assert abs(history[3]["display_pot"] - 120.0) < 1e-6
+    assert abs(history[4]["pot_effect"] - 50.0) < 1e-6
+    assert history[4]["pot_emptied"] is False
+    assert abs(history[4]["display_pot"] - 50.0) < 1e-6
+    assert abs(history[4]["positive_balance"] - 120.0) < 1e-6
+
+
+def test_tax_correction_consumes_only_previously_taxed_income():
+    buy_gain = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000040",
+            shares=1,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell_gain_ev = make_event(
+        "sell",
+        isin="US0000000040",
+        shares=1,
+        price=200,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell_gain_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "27,50 €"}}
+    )
+    sell_gain = parse_ok(sell_gain_ev)
+    buy_loss = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000041",
+            shares=5,
+            price=100,
+            dt="2026-01-03T10:00:00.000+0000",
+        )
+    )
+    sell_loss = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000041",
+            shares=5,
+            price=50,
+            dt="2026-01-04T10:00:00.000+0000",
+        )
+    )
+    correction = parse_ok(make_tax_correction_event(27.50, "2026-01-05T10:00:00.000+0000"))
+    trades = [buy_gain, sell_gain, buy_loss, sell_loss, correction]
+    history = cv.build_loss_pot_history(trades, year=2026)
+    assert len(history) == 3
+    assert abs(history[0]["positive_balance"] - 100.0) < 1e-6
+    assert abs(history[1]["loss_pot"] - 250.0) < 1e-6
+    assert history[2]["kind"] == "tax"
+    assert abs(history[2]["pot_effect"] + 100.0) < 1e-6
+    assert abs(history[2]["pot_consumed"] - 100.0) < 1e-6
+    assert abs(history[2]["loss_pot"] - 150.0) < 1e-6
+    assert abs(history[2]["positive_balance"]) < 1e-6
+    assert abs(history[2]["display_pot"] - 150.0) < 1e-6
+
+
+def test_tax_correction_for_already_offset_dividend_keeps_loss_pot():
+    buy, sell = make_loss_pair()
+    div = parse_ok(make_dividend_event())
+    correction = parse_ok(make_tax_correction_event(1.25, "2026-02-02T10:00:00.000+0000"))
+    history = cv.build_loss_pot_history([buy, sell, div, correction], year=2026)
+    assert history[-1]["kind"] == "tax"
+    assert abs(history[-1]["pot_effect"]) < 1e-6
+    assert abs(history[-1]["pot_consumed"]) < 1e-6
+    assert abs(history[-1]["loss_pot"] - 90.0) < 1e-6
+    assert abs(history[-1]["display_pot"] - 90.0) < 1e-6
+
+
+def test_partial_sale_tax_refund_consumes_loss_pot():
+    buy_gain = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000045",
+            shares=1,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell_gain_ev = make_event(
+        "sell",
+        isin="US0000000045",
+        shares=1,
+        price=200,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell_gain_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "20,00 €"}}
+    )
+    sell_gain = parse_ok(sell_gain_ev)
+    buy_loss = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000046",
+            shares=5,
+            price=100,
+            dt="2026-01-03T10:00:00.000+0000",
+        )
+    )
+    sell_loss = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000046",
+            shares=5,
+            price=50,
+            dt="2026-01-04T10:00:00.000+0000",
+        )
+    )
+    partial = parse_ok(make_tax_correction_event(8.0, "2026-01-05T10:00:00.000+0000"))
+    trades = [buy_gain, sell_gain, buy_loss, sell_loss, partial]
+    history = cv.build_loss_pot_history(trades, year=2026)
+    assert history[-1]["kind"] == "tax"
+    assert abs(history[-1]["pot_effect"] + 8.0 / 0.275) < 0.01
+    assert abs(history[-1]["pot_consumed"] - round(8.0 / 0.275, 2)) < 0.01
+    assert abs(history[-1]["loss_pot"] - (250.0 - round(8.0 / 0.275, 2))) < 0.01
+    assert abs(history[-1]["positive_balance"] - (100.0 - round(8.0 / 0.275, 2))) < 0.01
+
+
+def test_us_dividend_with_foreign_withholding_consumes_loss_pot():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000047",
+            shares=10,
+            price=10,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000047",
+            shares=10,
+            price=0.0,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    dividend = parse_ok(
+        make_dividend_event(
+            isin="US0000000048",
+            net=85.0,
+            tax=15.0,
+            dt="2026-02-01T10:00:00.000+0000",
+        )
+    )
+    history = cv.build_loss_pot_history([buy, sell, dividend], year=2026)
+    assert [row["kind"] for row in history] == ["sale", "dividend"]
+    assert abs(history[1]["amount"] - 100.0) < 1e-6
+    assert abs(history[1]["pot_effect"] + 100.0) < 1e-6
+    assert abs(history[1]["loss_pot"]) < 1e-6
+    assert history[1]["pot_emptied"] is True
+
+
+def test_pending_tax_estimate_ignores_later_losses():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000050",
+            shares=1,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    div = parse_ok(make_dividend_event(dt="2026-02-01T10:00:00.000+0000"))
+    later_buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000051",
+            shares=2,
+            price=100,
+            dt="2026-02-02T10:00:00.000+0000",
+        )
+    )
+    later_sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000051",
+            shares=2,
+            price=50,
+            dt="2026-03-01T10:00:00.000+0000",
+        )
+    )
+    estimated, entries = cv.estimate_pending_tax_corrections(
+        [buy, div, later_buy, later_sell], year=2026
+    )
+    assert estimated == 0.0
+    assert entries == []
+
+
+def test_cli_list_prints_separator_and_positive_balance(tmp_path, monkeypatch, capsys):
+    events = [
+        make_event(
+            "buy",
+            isin="US0000000030",
+            shares=10,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        ),
+        make_event(
+            "sell",
+            isin="US0000000030",
+            shares=10,
+            price=90,
+            dt="2026-01-02T10:00:00.000+0000",
+        ),
+        make_dividend_event(dt="2026-02-01T10:00:00.000+0000"),
+        make_event(
+            "buy",
+            isin="US0000000031",
+            shares=1,
+            price=100,
+            dt="2026-02-02T10:00:00.000+0000",
+        ),
+        make_event(
+            "sell",
+            isin="US0000000031",
+            shares=1,
+            price=300,
+            dt="2026-03-01T10:00:00.000+0000",
+        ),
+        make_dividend_event(dt="2026-04-01T10:00:00.000+0000"),
+        make_event(
+            "buy",
+            isin="US0000000032",
+            shares=1,
+            price=100,
+            dt="2026-05-01T10:00:00.000+0000",
+        ),
+        make_event(
+            "sell",
+            isin="US0000000032",
+            shares=1,
+            price=50,
+            dt="2026-05-02T10:00:00.000+0000",
+        ),
+    ]
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps(events), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    separator = "Verlustausgleichstopf geleert, ab jetzt werden wieder Steuern gezahlt"
+    assert lines.count(separator) == 1
+    gain_line = next(line for line in lines if line.startswith("2026-03-01"))
+    assert lines.index(gain_line) == lines.index(separator) + 1
+    assert gain_line.split("|")[-1].strip() == "110,00"
+    div2_line = next(line for line in lines if line.startswith("2026-04-01"))
+    assert div2_line.split("|")[-1].strip() == "120,00"
+    loss_line = next(line for line in lines if line.startswith("2026-05-02"))
+    assert loss_line.split("|")[-1].strip() == "50,00"
 
 
 def make_dividend_event(

@@ -25,9 +25,18 @@ Wichtig:
   ausschüttungsgleiche Erträge (`SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT`, AGE)
   werden als `side='dividend'` gelesen. AGE erhöhen die Anschaffungskosten des
   Fonds um den Bruttoertrag (geschätzt als einbehaltene Steuer / 27,5 %).
-  Ausstehende Steuerkorrekturen werden geschätzt, wenn der Wertpapiertopf im
-  Minus ist und noch keine passende dividendenbezogene Steuerkorrektur gebucht
-  wurde. Gebuchte Steuerkorrekturen werden in der `--list`-Ausgabe bei
+  Der Verlusttopf wird chronologisch geführt: Jeder Jahresanfang startet bei 0,
+  Verluste erhöhen den Topf, positive Erträge (Verkäufe, Dividenden brutto
+  inkl. ausländischer Quellensteuer, AGE brutto) verbrauchen ihn. Gebuchte
+  Steuerkorrekturen verbrauchen den Topf nur für bereits versteuerte, nicht
+  schon durch den Topf gedeckte positive Erträge (Bruttoverbrauch aus
+  Korrekturbetrag, anteiligem Steueranteil der Quelle und Steuersatz der
+  zugeordneten Quelle). Ist der Topf geleert, wird der positive Überschuss als
+  positiver Verlustausgleichswert angezeigt und weitergeführt. Ausstehende
+  Steuerkorrekturen werden mit dem zum jeweiligen Dividendentermin verfügbaren
+  Topf geschätzt, wenn noch keine passende dividendenbezogene Steuerkorrektur
+  gebucht wurde. Mehrdeutige oder nicht zuordenbare Steuerkorrekturen haben
+  keine sichere Quelle und verbrauchen keinen Topf. Gebuchte Steuerkorrekturen werden in der `--list`-Ausgabe bei
   eindeutiger Zuordnung mit ihrer Herkunft in Klammern ergänzt (z. B. Verkauf,
   Dividende oder ausschüttungsgleiche Erträge).
 - Stornierte, abgelaufene, abgelehnte oder nicht ausgeführte Orders und Steuerkorrekturen werden ignoriert.
@@ -203,20 +212,36 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
 - `avg_realized_detailed(..., include_tax_entries=False)` liefert 4 Werte
   `(realized_total, entries, warnings, tax_corrections)`; mit `True` enthält
   `entries` zusätzlich Steuerkorrekturen (`kind='tax'`) chronologisch.
+- `build_loss_pot_history(trades, year, sales_entries=None, attribution=None)`
+  baut das chronologische Verlusttopf-Ledger mit zwei Zuständen:
+  `loss_pot` (Verlusttopf) und `positive_balance` (positiver
+  Verlustausgleichswert). Verluste erhöhen `loss_pot`, positive Erträge
+  verbrauchen ihn und legen den Überschuss in `positive_balance` ab. Gebuchte
+  Korrekturen verbrauchen `loss_pot` (und den versteuerten Teil von
+  `positive_balance`) nur, wenn die zugeordnete Quelle bei ihrer Buchung nicht
+  vollständig vom Topf gedeckt war; der Bruttoverbrauch wird aus Korrekturbetrag,
+  anteiligem Steueranteil der Quelle (auch bei Teil-Erstattungen) und Steuersatz
+  berechnet. Mehrdeutige oder nicht zuordenbare Korrekturen verbrauchen keinen
+  Topf. Die Anzeige zeigt `loss_pot`, solange er positiv ist, sonst
+  `positive_balance`; beim Übergang von positivem Topf auf 0 wird
+  `pot_emptied=True` gesetzt.
 - `estimate_pending_tax_corrections(trades, year)` liefert
   `(estimated_total, entries)` für noch nicht gebuchte Dividenden-Steuerkorrekturen
-  (`kind='tax_estimate'`), wenn der Wertpapiertopf negativ ist. Die Schätzung ist
-  durch den verfügbaren Verlusttopf begrenzt und wird nur in der CLI-Gesamtrechnung
-  ergänzt; frühere Dividenden verbrauchen den Topf auch dann, wenn ihre Korrektur
-  schon gebucht ist. Die Buchungsfunktionen bleiben unverändert. Die CLI übergibt
-  `securities_total` und die einmal berechnete Attribution, damit die Auswertung
-  nicht doppelt läuft.
+  (`kind='tax_estimate'`). Die Schätzung nutzt den chronologischen Topf und den
+  zum Dividendentermin tatsächlich verfügbaren Anteil (`offset_amount`) sowie
+  die Grenze durch die letzte dividendenbezogene Korrektur. Die Buchungsfunktionen
+  bleiben unverändert. Die CLI übergibt `history` und die einmal berechnete
+  Attribution, damit die Auswertung nicht doppelt läuft.
 - `_attribute_tax_corrections(trades, year)` ordnet positive Steuerkorrekturen
   einmalig für Ausgabe und Schätzung zu: eindeutige Verkaufsteuer- oder
   Dividenden-/AGE-Erstattungen (einzeln oder als Suffix), danach ein eindeutiger
   naher Teilabgleich für gekürzte Dividenden-/AGE-Korrekturen, danach ein
-  teilweiser Verkaufs-Erstattungsfall. Mehrdeutige Korrekturen bekommen keine
-  Referenz und gelten für die Schätzung als dividendenbezogen.
+  teilweiser Verkaufs-Erstattungsfall. Rückgabe ist
+  `(references, latest_dividend_correction, sources)`; `sources` enthält pro
+  Korrektur die zugeordneten Quellen mit dem jeweils verbrauchten Steueranteil
+  (`{"trade": ..., "tax": ...}`) für den Topfverbrauch, auch bei teilweisen
+  Verkaufs-Erstattungen. Mehrdeutige Korrekturen bekommen keine Referenz und
+  gelten für die Schätzung als dividendenbezogen; sie verbrauchen keinen Topf.
 - `parse_trade_event` liefert für versteuerte Dividenden/Ausschüttungen
   `side='dividend'` mit `net`, `tax`, `isin` und `event_type`; `load_trades` nimmt
   diese Records auf. US-Dividenden werden mit 12,5 % des Bruttoertrags
@@ -235,7 +260,12 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   Projektordner, nutzt den Merge-Ref von PR #392 auf Basis des aktuellen
   pytr-`master` und nutzt `--v2` für Login und Export.
 - Tabellen werden über `print_table()` mit festen Spaltenbreiten und
-  ausgerichteten `|`-Trennzeichen ausgegeben.
+  ausgerichteten `|`-Trennzeichen ausgegeben. `--list` zeigt `Datum`,
+  `Produkt/Ereignis`, `Betrag (EUR)`, `Topf-Wirkung (EUR)` und
+  `Verlusttopf (EUR)`; vor einer Zeile, die den Topf leert, wird die Linie
+  `Verlustausgleichstopf geleert, ab jetzt werden wieder Steuern gezahlt`
+  ausgegeben. Die Verlusttopf-Zelle zeigt danach den positiven
+  Verlustausgleichswert statt 0.
 - Zahlen in Konsole und CSV nutzen Dezimalkomma (`format_number`,
   `format_signed`, `format_shares`); Produkt-/Ereignisnamen bleiben original.
 - `warnings` melden nur echte Datenprobleme (z. B. fehlenden Bestand), nicht den

@@ -35,8 +35,10 @@ Befehlshinweise:
 
 - **Wertpapiere (Verkäufe/Tilgungen):** realisierter Gewinn/Verlust nach gleitendem Durchschnitt. Gebühren werden steuerlich ignoriert.
 - **Steuerkorrekturen:** bereits gebuchte Steuerrückerstattungen, getrennt ausgewiesen und in der Gesamtsumme enthalten. In der `--list`-Tabelle steht bei eindeutiger Zuordnung in Klammern, worauf sich die Korrektur bezieht (z. B. `Verkauf`, `Dividende` oder `Ausschüttungsgleiche Erträge`).
-- **Steuerkorrektur (geschätzt):** Schätzung für versteuerte Dividenden/Ausschüttungen, für die noch keine Korrektur gebucht ist – nur wenn der Wertpapiertopf im Minus ist. Wird in `Gesamt (Verlustausgleich)` eingerechnet.
+- **Steuerkorrektur (geschätzt):** Schätzung für versteuerte Dividenden/Ausschüttungen, für die noch keine Korrektur gebucht ist – nur mit dem Verlusttopf, der zum jeweiligen Dividendentermin verfügbar war. Wird in `Gesamt (Verlustausgleich)` eingerechnet.
 - **Gesamt (Verlustausgleich):** Wertpapiere plus Steuerkorrekturen plus Schätzung.
+- In der `--list`-Tabelle zeigen `Betrag (EUR)`, `Topf-Wirkung (EUR)` und `Verlusttopf (EUR)` die chronologische Wirkung jeder Buchung. Verluste erhöhen den Topf, positive Erträge verbrauchen ihn; gebuchte Steuerkorrekturen verbrauchen nur den Topf für bereits versteuerte, nicht schon durch den Topf gedeckte Erträge.
+- Wenn der Topf geleert wird, steht vor der Zeile `Verlustausgleichstopf geleert, ab jetzt werden wieder Steuern gezahlt`. Die Verlusttopf-Zelle zeigt danach nicht 0, sondern den positiven Verlustausgleichswert (Überschuss, mit dem ein späterer Verlust noch steuerfrei ausgeglichen werden könnte).
 - Die CSV enthält nur Verkäufe und Tilgungen mit den Spalten `date;title;isin;shares;proceeds_eur;cost_basis_eur;profit_eur` (Dezimalkomma, Produktnamen unverändert).
 
 ## Genauigkeit
@@ -63,9 +65,10 @@ Weitere Optionen zeigt `--help`. Die CSV landet im Ordner `CSV/` relativ zum akt
 
 ## Steuerkorrektur-Schätzung im Detail
 
-Wenn der Verlusttopf im Minus ist und auf Dividenden/Ausschüttungen Steuer gezahlt wurde, für die noch keine passende Steuerkorrektur gebucht ist, schätzt das Skript die ausstehende Korrektur:
+Wenn bei einer Dividende oder Ausschüttung Steuer gezahlt wurde, für die noch keine passende Steuerkorrektur gebucht ist, schätzt das Skript die ausstehende Korrektur aus der chronologischen Topf-Reihenfolge:
 
-- Berücksichtigt werden versteuerte Dividenden/Ausschüttungen nach der letzten dividendenbezogenen Steuerkorrektur, solange der Wertpapiertopf im Minus ist.
+- Berücksichtigt werden versteuerte Dividenden/Ausschüttungen nach der letzten dividendenbezogenen Steuerkorrektur; später hinzukommende Verluste verbrauchen nicht rückwirkend den Topf früherer Dividenden.
+- Gebuchte Steuerkorrekturen verbrauchen den Topf nur, soweit sie bereits versteuerte, nicht schon durch den Topf gedeckte positive Erträge betreffen (auch bei teilweisen Verkaufs-Erstattungen). Mehrdeutige oder nicht zuordenbare Korrekturen verbrauchen keinen Topf.
 - US-Dividenden: 12,5 % des Bruttoertrags (österreichische KESt; die 15 % US-Quellensteuer sind nicht erstattbar).
 - Ausschüttungen (z. B. ausschüttungsgleiche Erträge): volle einbehaltene Steuer.
 - Andere Länder: volle einbehaltene Steuer als Näherung, maximal 27,5 % des Bruttoertrags.
