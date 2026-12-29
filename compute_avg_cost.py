@@ -5,6 +5,8 @@ Pipeline:
   1. load_trades(): parse executed trade-like events from all_events.json.
   2. avg_realized_detailed(): replay buys/sells chronologically per ISIN and
      apply moving-average cost with Austrian rules (fees ignored, one 27.5 % pot).
+     Taxed ausschüttungsgleiche Erträge (AGE) increase the fund's cost basis by
+     their gross income (estimated as withheld tax / 27.5 %).
   3. main(): print aligned summaries/details, include estimated pending tax
      corrections, and write a sales-only CSV into CSV/.
 
@@ -26,6 +28,8 @@ ISIN_RE = re.compile(r"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b")
 # The non-zero start avoids treating English decimals like '0.641' as 641.
 THOUSANDS_RE = re.compile(r"^-?[1-9]\d{0,2}(?:\.\d{3})+$")
 CSV_DIR = Path("CSV")
+AGE_EVENT_TYPE = "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT"
+KEST_RATE = 0.275
 CANCEL_WORDS = (
     "storniert",
     "abgebrochen",
@@ -220,6 +224,9 @@ def parse_trade_event(ev):
     event_type = ev.get("eventType") or ""
 
     if event_type == "SSP_TAX_CORRECTION":
+        status = (ev.get("status") or "").lower()
+        if (status and status != "executed") or any(word in subtitle for word in CANCEL_WORDS):
+            return None
         ts_raw = ev.get("timestamp")
         ts = datetime.fromisoformat(ts_raw.replace("+0000", "+00:00")) if ts_raw else None
         amount = (ev.get("amount") or {}).get("value")
@@ -235,7 +242,7 @@ def parse_trade_event(ev):
             "title": ev.get("title") or "Steuerkorrektur",
         }
 
-    is_dividend = event_type == "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT" or (
+    is_dividend = event_type == AGE_EVENT_TYPE or (
         event_type == "SSP_CORPORATE_ACTION_CASH"
         and any(word in subtitle for word in ("dividend", "ausschüttung", "ausschuettung"))
     )
@@ -249,7 +256,7 @@ def parse_trade_event(ev):
         rows = extract_rows(sections)
         isin = extract_isin(ev, sections)
         amount_value = (ev.get("amount") or {}).get("value")
-        if event_type == "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT":
+        if event_type == AGE_EVENT_TYPE:
             tax_raw = parse_money(rows.get("Steuer") if "Steuer" in rows else rows.get("Steuern"))
             tax = abs(tax_raw or 0.0)
             if tax == 0.0 and amount_value is not None and amount_value < 0:
@@ -406,12 +413,19 @@ def load_trades(events_path: Path):
     return trades
 
 
-def avg_realized_detailed(trades, year=2025, include_tax_entries=False):
+def _age_gross_income(tr):
+    """Gross AGE income estimated from withheld tax (tax / 27.5 %)."""
+    return float(tr.get("tax") or 0.0) / KEST_RATE
+
+
+def avg_realized_detailed(trades, year=2025, include_tax_entries=False, attribution=None):
     """Compute realized gains using Austrian moving-average method per ISIN.
 
     - One pool (27.5 % KESt) across instruments.
     - Fees/spesen are ignored (not deductible for private capital assets).
     - Savings plans, Saveback purchases and redemptions (Tilgung) are included.
+    - Taxed ausschüttungsgleiche Erträge (AGE) increase the fund's cost basis by
+      their gross income (estimated as tax / 27.5 %).
     - Tax corrections (Steuerkorrektur) are returned separately and included in
       the total (`realized_total = securities_total + tax_corrections`).
     - With `include_tax_entries=True`, tax corrections are also appended to the
@@ -421,6 +435,8 @@ def avg_realized_detailed(trades, year=2025, include_tax_entries=False):
     Returns (realized_total, entries, warnings, tax_corrections). `entries`
     holds sales/redemptions for the year; with `include_tax_entries=True` it
     also holds tax correction entries (kind='tax') in chronological order.
+    A precomputed `attribution` from `_attribute_tax_corrections` avoids
+    recomputing tax references.
     """
 
     # Moving-average inventory per ISIN: qty = remaining shares, cost = total basis.
@@ -429,10 +445,28 @@ def avg_realized_detailed(trades, year=2025, include_tax_entries=False):
     tax_corrections = 0.0
     per_sale = []
     warnings = []
+    tax_references = {}
+    if include_tax_entries:
+        if attribution is None:
+            attribution = _attribute_tax_corrections(trades, year)
+        tax_references = attribution[0]
 
     for tr in trades:
         if tr["side"] == "dividend":
-            # Dividends are handled separately by the tax-correction estimator.
+            # Ordinary dividends are handled separately by the tax-correction
+            # estimator. Taxed AGE increase the fund's acquisition cost.
+            if tr.get("event_type") == AGE_EVENT_TYPE:
+                gross = _age_gross_income(tr)
+                if gross > 1e-9:
+                    isin = tr.get("isin")
+                    if isin and positions[isin]["qty"] > 1e-9:
+                        positions[isin]["cost"] += gross
+                    else:
+                        warnings.append(
+                            f"Kein Bestand für {tr.get('title')} ({isin or 'ISIN fehlt'}) – "
+                            f"ausschüttungsgleicher Ertrag {format_number(gross)} EUR konnte "
+                            "nicht den Anschaffungskosten hinzugerechnet werden."
+                        )
             continue
         if tr["side"] == "tax":
             # Tax corrections affect the yearly total but never the average cost.
@@ -449,6 +483,7 @@ def avg_realized_detailed(trades, year=2025, include_tax_entries=False):
                             "cost_basis": 0.0,
                             "profit": tr["total"],
                             "kind": "tax",
+                            "reference": tax_references.get(id(tr)),
                         }
                     )
             continue
@@ -522,8 +557,8 @@ def avg_realized(trades, year=2025):
 def _dividend_tax_base(tr):
     """Return (gross income, Austrian KESt rate) for a dividend record."""
     tax = float(tr.get("tax") or 0.0)
-    if tr.get("event_type") == "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT":
-        return tax / 0.275, 0.275
+    if tr.get("event_type") == AGE_EVENT_TYPE:
+        return _age_gross_income(tr), KEST_RATE
     net_raw = tr.get("net")
     net = float(net_raw if net_raw is not None else (tr.get("total") or 0.0))
     gross = net + tax
@@ -531,7 +566,7 @@ def _dividend_tax_base(tr):
         if gross <= 0 or tax / gross < 0.20:
             return 0.0, 0.0
         return gross, 0.125
-    return gross, 0.275
+    return gross, KEST_RATE
 
 
 def estimate_dividend_tax_refund(tr, available_loss_pot=None):
@@ -551,9 +586,9 @@ def estimate_dividend_tax_refund(tr, available_loss_pot=None):
     gross, austrian_rate = _dividend_tax_base(tr)
     if gross <= 0 or austrian_rate <= 0:
         return 0.0
-    if tr.get("event_type") == "SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT":
+    if tr.get("event_type") == AGE_EVENT_TYPE:
         full_refund = round(tax, 2)
-    elif austrian_rate < 0.275:
+    elif austrian_rate < KEST_RATE:
         full_refund = round(gross * austrian_rate, 2)
     else:
         full_refund = round(min(tax, gross * austrian_rate), 2)
@@ -563,61 +598,199 @@ def estimate_dividend_tax_refund(tr, available_loss_pot=None):
     return min(full_refund, round(offset * austrian_rate, 2))
 
 
-def _latest_dividend_correction(trades, year):
-    """Return the timestamp of the latest tax correction attributed to dividends."""
+def _format_tax_reference_date(tr):
+    return tr["timestamp"].strftime("%d.%m.%Y")
+
+
+def _tax_reference_label(items):
+    """Build a short reference label for the trades behind a tax correction."""
+    if all(tr.get("side") == "sell" for tr in items):
+        if len(items) == 1:
+            tr = items[0]
+            kind = "Tilgung" if tr.get("redemption") else "Verkauf"
+            parts = [tr.get("title") or kind]
+            if tr.get("isin"):
+                parts.append(tr["isin"])
+            parts.append(_format_tax_reference_date(tr))
+            return f"{kind}: " + ", ".join(parts)
+        dates = sorted(
+            {_format_tax_reference_date(tr) for tr in items},
+            key=lambda date: (date[6:], date[3:5], date[:2]),
+        )
+        if len(dates) == 1:
+            return f"Verkäufe vom {dates[0]}"
+        return "Verkäufe vom " + ", ".join(dates[:-1]) + " und " + dates[-1]
+
+    age_items = [tr for tr in items if tr.get("event_type") == AGE_EVENT_TYPE]
+    other_items = [tr for tr in items if tr.get("event_type") != AGE_EVENT_TYPE]
+    if len(items) == 1:
+        tr = items[0]
+        is_age = tr.get("event_type") == AGE_EVENT_TYPE
+        prefix = "Ausschüttungsgleiche Erträge" if is_age else "Dividende"
+        title = tr.get("title") or prefix
+        return f"{prefix}: {title}, {_format_tax_reference_date(tr)}"
+    titles = []
+    for tr in items:
+        title = tr.get("title") or "Ausschüttung"
+        if title not in titles:
+            titles.append(title)
+    if age_items and not other_items:
+        prefix = "Ausschüttungsgleiche Erträge"
+    elif other_items and not age_items:
+        prefix = "Dividenden"
+    else:
+        prefix = "Ausschüttungen"
+    return f"{prefix}: {', '.join(titles)}"
+
+
+def _matching_open_groups(lots, amount, value_key, tolerance, inclusive):
+    """Return (start, end) slices of open lots that could explain `amount`."""
+
+    def is_match(value):
+        diff = abs(value - amount)
+        return diff <= tolerance if inclusive else diff < tolerance
+
+    groups = []
+    for index, lot in enumerate(lots):
+        if is_match(lot[value_key]):
+            groups.append((index, index + 1))
+    running = 0.0
+    for index in range(len(lots) - 1, -1, -1):
+        running += lots[index][value_key]
+        if is_match(running):
+            group = (index, len(lots))
+            if group not in groups:
+                groups.append(group)
+    return groups
+
+
+def _consume_partial_sale_refund(open_sales, amount):
+    """Consume `amount` from the oldest open sale-tax lots (partial refund)."""
+    remaining = amount
+    while remaining > 0.004 and open_sales:
+        lot = open_sales[0]
+        if lot["remaining"] <= remaining + 0.004:
+            remaining -= lot["remaining"]
+            open_sales.pop(0)
+        else:
+            lot["remaining"] -= remaining
+            remaining = 0.0
+
+
+def _attribute_tax_corrections(trades, year):
+    """Attribute positive tax corrections once for display and estimation.
+
+    Returns ``(references, latest_dividend_correction)``. `references` maps
+    ``id(tax_record)`` to a label for target-year corrections with a clear
+    source. `latest_dividend_correction` is the timestamp of the latest
+    target-year correction not classified as a sale-tax refund; ambiguous or
+    unmatched corrections count as dividend-related so pending estimates stay
+    conservative.
+
+    Priority per correction: one unique exact/suffix match among open sale
+    taxes and dividend/AGE refund estimates; then one unique recent near-match
+    for reduced dividend/AGE corrections; then a partial sale-tax refund
+    against the oldest open sale lots. Multiple exact/suffix matches are
+    ambiguous and stay without a reference. Open items from the previous
+    December are considered for corrections in January of `year`.
+    """
     ordered = sorted(
-        (tr for tr in trades if tr.get("timestamp") and tr["timestamp"].year == year),
+        (
+            tr
+            for tr in trades
+            if tr.get("timestamp")
+            and (
+                tr["timestamp"].year == year
+                or (tr["timestamp"].year == year - 1 and tr["timestamp"].month == 12)
+            )
+        ),
         key=lambda tr: tr["timestamp"],
     )
-    sale_tax_lots = []
-    pending_dividend_refunds = []
-    latest = None
+    open_sales = []
+    open_income = []
+    references = {}
+    latest_dividend_correction = None
     for tr in ordered:
+        timestamp = tr["timestamp"]
+        if timestamp.year == year and timestamp.month > 1:
+            open_sales = [lot for lot in open_sales if lot["trade"]["timestamp"].year == year]
+            open_income = [item for item in open_income if item["trade"]["timestamp"].year == year]
         side = tr.get("side")
         if side == "sell" and (tr.get("tax") or 0.0) > 0:
-            sale_tax_lots.append(round(float(tr["tax"]), 2))
-        elif side == "dividend":
+            open_sales.append({"trade": tr, "remaining": float(tr["tax"])})
+            continue
+        if side == "dividend" and (tr.get("tax") or 0.0) > 0:
             estimate = estimate_dividend_tax_refund(tr)
             if estimate > 0.004:
-                pending_dividend_refunds.append(estimate)
-        elif side == "tax" and tr.get("total") is not None:
-            amount = round(float(tr["total"]), 2)
-            if amount <= 0:
-                continue
-            match_idx = next(
-                (i for i, lot in enumerate(sale_tax_lots) if abs(lot - amount) < 0.005),
-                None,
-            )
-            if match_idx is not None:
-                sale_tax_lots.pop(match_idx)
-                continue
-            if sale_tax_lots and abs(sum(sale_tax_lots) - amount) < 0.005:
-                sale_tax_lots.clear()
-                continue
-            running = 0.0
-            matches_dividend = False
-            for estimate in reversed(pending_dividend_refunds):
-                running += estimate
-                if abs(running - amount) <= 0.05:
-                    matches_dividend = True
-                    break
-            if not matches_dividend and sale_tax_lots and amount <= sum(sale_tax_lots) + 0.005:
-                remaining = amount
-                while remaining > 0.004 and sale_tax_lots:
-                    lot = sale_tax_lots[0]
-                    if lot <= remaining + 0.004:
-                        remaining -= lot
-                        sale_tax_lots.pop(0)
-                    else:
-                        sale_tax_lots[0] = lot - remaining
-                        remaining = 0.0
-                continue
-            latest = tr["timestamp"]
-            pending_dividend_refunds.clear()
-    return latest
+                open_income.append({"trade": tr, "estimate": estimate})
+            continue
+        if side != "tax" or tr.get("total") is None:
+            continue
+        amount = round(float(tr["total"]), 2)
+        if amount <= 0:
+            continue
+
+        candidates = []
+        for start, end in _matching_open_groups(
+            open_sales, amount, "remaining", 0.005, inclusive=False
+        ):
+            candidates.append(("sale", start, end))
+        for start, end in _matching_open_groups(open_income, amount, "estimate", 0.05, True):
+            candidates.append(("income", start, end))
+
+        attribution = "ambiguous"
+        if len(candidates) == 1:
+            family, start, end = candidates[0]
+            if family == "sale":
+                source_trades = [lot["trade"] for lot in open_sales[start:end]]
+                del open_sales[start:end]
+            else:
+                source_trades = [item["trade"] for item in open_income[start:end]]
+                del open_income[start:end]
+            attribution = family
+            if timestamp.year == year:
+                references[id(tr)] = _tax_reference_label(source_trades)
+        elif not candidates:
+            recent_income = []
+            for index, item in enumerate(open_income):
+                source = item["trade"]
+                days = (timestamp.date() - source["timestamp"].date()).days
+                estimate = item["estimate"]
+                if 0 <= days <= 31 and amount <= estimate + 0.05 and amount >= 0.5 * estimate:
+                    recent_income.append(index)
+            if len(recent_income) == 1:
+                index = recent_income[0]
+                source_trade = open_income[index]["trade"]
+                open_income.pop(index)
+                attribution = "income"
+                if timestamp.year == year:
+                    references[id(tr)] = _tax_reference_label([source_trade])
+            elif (
+                not recent_income
+                and open_sales
+                and amount <= sum(lot["remaining"] for lot in open_sales) + 0.005
+            ):
+                _consume_partial_sale_refund(open_sales, amount)
+                attribution = "sale"
+
+        if timestamp.year == year and attribution != "sale":
+            latest_dividend_correction = timestamp
+    return references, latest_dividend_correction
 
 
-def estimate_pending_tax_corrections(trades, year=2025):
+def tax_correction_references(trades, year):
+    """Return clear display references for booked tax corrections of `year`."""
+    references, _ = _attribute_tax_corrections(trades, year)
+    return references
+
+
+def _latest_dividend_correction(trades, year):
+    """Return the latest tax correction of `year` not attributed to a sale refund."""
+    _, latest_dividend_correction = _attribute_tax_corrections(trades, year)
+    return latest_dividend_correction
+
+
+def estimate_pending_tax_corrections(trades, year=2025, securities_total=None, attribution=None):
     """Estimate not-yet-booked tax corrections for taxed dividends in `year`.
 
     An estimate is added only if the annual securities result (loss pot) is
@@ -626,15 +799,21 @@ def estimate_pending_tax_corrections(trades, year=2025):
     corrections matching withheld sale taxes (single, bundled or partial) are
     treated as sale-tax refunds, not as dividend corrections.
 
+    `securities_total` and `attribution` are optional precomputed values that
+    avoid replaying the ledger and attributing corrections again in the CLI.
     Returns (estimated_total, entries); entries use kind='tax_estimate'.
     """
-    _, entries, _, _ = avg_realized_detailed(trades, year=year, include_tax_entries=True)
-    securities_total = sum(
-        entry["profit"] for entry in entries if entry.get("kind") in ("sale", "redemption")
-    )
+    if securities_total is None:
+        _, entries, _, _ = avg_realized_detailed(trades, year=year)
+        securities_total = sum(
+            entry["profit"] for entry in entries if entry.get("kind") in ("sale", "redemption")
+        )
     if securities_total >= -1e-9:
         return 0.0, []
-    latest_correction = _latest_dividend_correction(trades, year)
+    if attribution is None:
+        latest_correction = _latest_dividend_correction(trades, year)
+    else:
+        latest_correction = attribution[1]
 
     ordered_dividends = sorted(
         (
@@ -652,9 +831,9 @@ def estimate_pending_tax_corrections(trades, year=2025):
     total = 0.0
     for tr in ordered_dividends:
         ts = tr["timestamp"]
-        if latest_correction is not None and ts <= latest_correction:
-            continue
-        amount = estimate_dividend_tax_refund(tr, available_loss_pot=remaining_loss_pot)
+        amount = 0.0
+        if latest_correction is None or ts > latest_correction:
+            amount = estimate_dividend_tax_refund(tr, available_loss_pot=remaining_loss_pot)
         gross, _ = _dividend_tax_base(tr)
         if gross > 0:
             remaining_loss_pot = max(0.0, remaining_loss_pot - min(gross, remaining_loss_pot))
@@ -702,7 +881,8 @@ def format_shares(value):
 def entry_label(entry):
     """Build a human-readable product/event label for tables."""
     if entry.get("kind") == "tax":
-        return "Steuerkorrektur"
+        reference = entry.get("reference")
+        return f"Steuerkorrektur ({reference})" if reference else "Steuerkorrektur"
     label = entry.get("title") or ""
     if entry.get("isin"):
         label += f" ({entry['isin']})"
@@ -767,16 +947,19 @@ def main():
     )
     args = parser.parse_args()
 
-    # Compute once; --list adds tax rows to the returned ledger entries.
+    # Attribute tax corrections once and reuse the result for display and estimate.
     trades = load_trades(args.events)
+    attribution = _attribute_tax_corrections(trades, args.year)
     realized, per_sale, warnings, tax_corrections = avg_realized_detailed(
-        trades, year=args.year, include_tax_entries=args.list_entries
+        trades, year=args.year, include_tax_entries=args.list_entries, attribution=attribution
     )
-    estimated_tax, estimated_entries = estimate_pending_tax_corrections(trades, year=args.year)
-    total_realized = realized + estimated_tax
     # Sales/redemptions only, so the CSV and securities subtotal stay consistent.
     sales_entries = [s for s in per_sale if s.get("kind") in ("sale", "redemption")]
     securities_total = sum(s["profit"] for s in sales_entries)
+    estimated_tax, estimated_entries = estimate_pending_tax_corrections(
+        trades, year=args.year, securities_total=securities_total, attribution=attribution
+    )
+    total_realized = realized + estimated_tax
 
     if args.list_entries:
         print(f"Alle Buchungen {args.year} (inkl. Steuerkorrekturen):")

@@ -2,9 +2,9 @@
 """Short project commands for Trade Republic login, export and calculation.
 
 The long pytr commands are stored here:
-  login:  uvx --from git+https://github.com/pytr-org/pytr.git pytr login \
+  login:  uvx --from git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge pytr login \
               --store_credentials --v2
-  export: uvx --from git+https://github.com/pytr-org/pytr.git pytr dl_docs \
+  export: uvx --from git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge pytr dl_docs \
               tr_export --export-transactions --export-format csv --v2
   calc:   compute_avg_cost.py --events tr_export/all_events.json ...
 
@@ -18,7 +18,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PYTR_SPEC = "git+https://github.com/pytr-org/pytr.git"
+# GitHub's merge ref combines the current pytr master with the fixes from PR #392
+# (SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT -> TAXES). Switch back to
+# "git+https://github.com/pytr-org/pytr.git" once that PR is merged or closed.
+PYTR_SPEC = "git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge"
 PYTR_DIR_NAME = ".pytr"
 
 

@@ -22,11 +22,15 @@ Wichtig:
 - Steuerkorrekturen (`SSP_TAX_CORRECTION`) werden separat gesammelt und in der
   Gesamtsumme berücksichtigt. Sie sind keine Wertpapier-Verkäufe.
 - Dividenden (`SSP_CORPORATE_ACTION_CASH` mit Untertitel `Bardividende`) und
-  ausschüttungsgleiche Erträge (`SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT`)
-  werden als `side='dividend'` gelesen. Ausstehende Steuerkorrekturen werden
-  geschätzt, wenn der Wertpapiertopf im Minus ist und noch keine passende
-  dividendenbezogene Steuerkorrektur gebucht wurde.
-- Stornierte, abgelaufene, abgelehnte oder nicht ausgeführte Orders werden ignoriert.
+  ausschüttungsgleiche Erträge (`SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT`, AGE)
+  werden als `side='dividend'` gelesen. AGE erhöhen die Anschaffungskosten des
+  Fonds um den Bruttoertrag (geschätzt als einbehaltene Steuer / 27,5 %).
+  Ausstehende Steuerkorrekturen werden geschätzt, wenn der Wertpapiertopf im
+  Minus ist und noch keine passende dividendenbezogene Steuerkorrektur gebucht
+  wurde. Gebuchte Steuerkorrekturen werden in der `--list`-Ausgabe bei
+  eindeutiger Zuordnung mit ihrer Herkunft in Klammern ergänzt (z. B. Verkauf,
+  Dividende oder ausschüttungsgleiche Erträge).
+- Stornierte, abgelaufene, abgelehnte oder nicht ausgeführte Orders und Steuerkorrekturen werden ignoriert.
 
 ## Datenfallstricke aus dem echten Export
 
@@ -91,9 +95,15 @@ uv run pyright
 Die langen pytr-Befehle in `tr.py` sind:
 
 ```bash
-uvx --from git+https://github.com/pytr-org/pytr.git pytr login --store_credentials --v2
-uvx --from git+https://github.com/pytr-org/pytr.git pytr dl_docs tr_export --export-transactions --export-format csv --v2
+uvx --from git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge pytr login --store_credentials --v2
+uvx --from git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge pytr dl_docs tr_export --export-transactions --export-format csv --v2
 ```
+
+`tr.py` nutzt bewusst GitHubs Merge-Ref `refs/pull/392/merge`. Dieser Ref ist
+immer der aktuelle pytr-`master`, in den der Fix aus PR #392 gemergt ist
+(`SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT` wird als `TAXES` erkannt und nicht
+mehr als unbekannt geloggt). Sobald PR #392 gemergt oder geschlossen ist, in
+`tr.py` wieder auf `git+https://github.com/pytr-org/pytr.git` umstellen.
 
 `--v2` bestätigt den Login in der Trade-Republic-App; Playwright bzw. ein
 WAF-Token sind nicht nötig. VS Code nutzt über `.vscode/settings.json`
@@ -197,17 +207,33 @@ konkreten Ergebnisse genannt; die Werte stehen nur in der lokalen Ausgabe.
   `(estimated_total, entries)` für noch nicht gebuchte Dividenden-Steuerkorrekturen
   (`kind='tax_estimate'`), wenn der Wertpapiertopf negativ ist. Die Schätzung ist
   durch den verfügbaren Verlusttopf begrenzt und wird nur in der CLI-Gesamtrechnung
-  ergänzt; die Buchungsfunktionen bleiben unverändert.
-- Steuerkorrekturen werden gegen einbehaltene Verkaufsteuern abgeglichen (einzeln,
-  gebündelt oder teilweise), damit Verkaufs-Erstattungen keine offenen
-  Dividenden-Schätzungen unterdrücken.
+  ergänzt; frühere Dividenden verbrauchen den Topf auch dann, wenn ihre Korrektur
+  schon gebucht ist. Die Buchungsfunktionen bleiben unverändert. Die CLI übergibt
+  `securities_total` und die einmal berechnete Attribution, damit die Auswertung
+  nicht doppelt läuft.
+- `_attribute_tax_corrections(trades, year)` ordnet positive Steuerkorrekturen
+  einmalig für Ausgabe und Schätzung zu: eindeutige Verkaufsteuer- oder
+  Dividenden-/AGE-Erstattungen (einzeln oder als Suffix), danach ein eindeutiger
+  naher Teilabgleich für gekürzte Dividenden-/AGE-Korrekturen, danach ein
+  teilweiser Verkaufs-Erstattungsfall. Mehrdeutige Korrekturen bekommen keine
+  Referenz und gelten für die Schätzung als dividendenbezogen.
 - `parse_trade_event` liefert für versteuerte Dividenden/Ausschüttungen
   `side='dividend'` mit `net`, `tax`, `isin` und `event_type`; `load_trades` nimmt
-  diese Records auf. Aktuell werden US-Dividenden mit 12,5 % des Bruttoertrags
+  diese Records auf. US-Dividenden werden mit 12,5 % des Bruttoertrags
   (österreichische KESt nach 15 % US-Quellensteuer) geschätzt, Ausschüttungen mit
-  der vollen einbehaltenen Steuer.
+  der vollen einbehaltenen Steuer. AGE verwenden für die Kostenbasis-Erhöhung
+  die Schätzung Steuer / 27,5 %.
+- `tax_correction_references(trades, year)` und `_latest_dividend_correction()`
+  nutzen beide `_attribute_tax_corrections()`; `entry_label()` zeigt die
+  Referenz bei `kind='tax'` in Klammern. Unklare Korrekturen bleiben ohne
+  Referenz.
+- In `avg_realized_detailed` erhöhen AGE die Kostenbasis des Fonds um den
+  Bruttoertrag (`pos['cost'] += gross`), ohne den Gewinn im Buchungsjahr zu
+  verändern; die Erhöhung wirkt bei späteren Verkäufen/Tilgungen. Fehlt der
+  Bestand, wird eine Warnung ausgegeben.
 - `tr.py` ist der Einstieg für die Kurzbefehle; er patcht `pytr` auf `.pytr/` im
-  Projektordner und nutzt `--v2` für Login und Export.
+  Projektordner, nutzt den Merge-Ref von PR #392 auf Basis des aktuellen
+  pytr-`master` und nutzt `--v2` für Login und Export.
 - Tabellen werden über `print_table()` mit festen Spaltenbreiten und
   ausgerichteten `|`-Trennzeichen ausgegeben.
 - Zahlen in Konsole und CSV nutzen Dezimalkomma (`format_number`,

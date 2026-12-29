@@ -813,6 +813,44 @@ def test_no_tax_estimate_when_pot_is_positive():
     assert entries == []
 
 
+def test_booked_dividend_correction_consumes_loss_pot():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000020",
+            shares=1,
+            price=100,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="US0000000020",
+            shares=1,
+            price=90,
+            fee=0,
+            dt="2026-01-02T10:00:00.000+0000",
+        )
+    )
+    div1 = parse_ok(make_dividend_event(dt="2026-02-01T10:00:00.000+0000"))
+    correction = parse_ok(make_tax_correction_event(1.25, "2026-02-02T10:00:00.000+0000"))
+    div2 = parse_ok(make_dividend_event(dt="2026-03-01T10:00:00.000+0000"))
+    estimated, entries = cv.estimate_pending_tax_corrections(
+        [buy, sell, div1, correction, div2], year=2026
+    )
+    assert estimated == 0.0
+    assert entries == []
+
+
+def test_cancelled_tax_correction_is_ignored():
+    event = make_tax_correction_event(42.5, "2026-02-02T10:00:00.000+0000")
+    assert cv.parse_trade_event({**event, "status": "CANCELLED"}) is None
+    assert cv.parse_trade_event({**event, "subtitle": "Steuerkorrektur storniert"}) is None
+    assert parse_ok({**event, "status": "EXECUTED"})["side"] == "tax"
+
+
 def test_tax_estimate_skips_booked_dividend_correction():
     buy, sell = make_loss_pair()
     div1 = parse_ok(make_dividend_event(dt="2026-02-01T10:00:00.000+0000"))
@@ -1015,3 +1053,312 @@ def test_partial_sale_tax_refund_does_not_hide_pending_dividend():
     )
     assert abs(estimated - 1.25) < 1e-6
     assert len(entries) == 1
+
+
+def test_age_cost_basis_increase_estimates_gross_income():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="IE000TEST001",
+            shares=10,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    age = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST001",
+            net=0.0,
+            tax=27.5,
+            dt="2026-02-01T10:00:00.000+0000",
+            title="TESTETF",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="IE000TEST001",
+            shares=10,
+            price=150,
+            dt="2026-03-01T10:00:00.000+0000",
+        )
+    )
+    realized, per_sale, warnings = cv.avg_realized([buy, age, sell], year=2026)
+    assert not warnings
+    assert abs(per_sale[0]["cost_basis"] - 1100.0) < 1e-6
+    assert abs(realized - 400.0) < 1e-6
+
+
+def test_tax_correction_reference_links_booked_age_correction():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="IE000TEST001",
+            shares=10,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    age = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST001",
+            net=0.0,
+            tax=218.85,
+            dt="2026-12-17T10:00:00.000+0000",
+            title="TESTETF",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        )
+    )
+    correction = parse_ok(make_tax_correction_event(198.60, "2026-12-18T10:00:00.000+0000"))
+    _, entries, _, _ = cv.avg_realized_detailed(
+        [buy, age, correction], year=2026, include_tax_entries=True
+    )
+    tax_entries = [entry for entry in entries if entry["kind"] == "tax"]
+    assert len(tax_entries) == 1
+    assert cv.entry_label(tax_entries[0]) == (
+        "Steuerkorrektur (Ausschüttungsgleiche Erträge: TESTETF, 17.12.2026)"
+    )
+
+
+def test_shared_tax_attribution_keeps_display_and_estimate_consistent():
+    buy, _ = make_loss_pair()
+    sell_ev = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "100,00 €"}}
+    )
+    sell = parse_ok(sell_ev)
+    div = parse_ok(make_dividend_event(dt="2026-02-01T10:00:00.000+0000"))
+    correction = parse_ok(make_tax_correction_event(1.0, "2026-02-02T10:00:00.000+0000"))
+    trades = [buy, sell, div, correction]
+
+    refs = cv.tax_correction_references(trades, year=2026)
+    assert refs[id(correction)] == "Dividende: TESTDIV, 01.02.2026"
+    estimated, entries = cv.estimate_pending_tax_corrections(trades, year=2026)
+    assert estimated == 0.0
+    assert entries == []
+
+
+def test_tax_correction_references_sale_and_single_dividend():
+    sell_ev = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "20,00 €"}}
+    )
+    sell = parse_ok(sell_ev)
+    sale_correction = parse_ok(make_tax_correction_event(20.0, "2026-02-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([sell, sale_correction], year=2026)
+    assert refs[id(sale_correction)] == "Verkauf: TEST, US0000000020, 02.01.2026"
+
+    div = parse_ok(
+        make_dividend_event(
+            dt="2026-02-01T10:00:00.000+0000",
+            title="TESTDIV",
+        )
+    )
+    div_correction = parse_ok(make_tax_correction_event(1.25, "2026-02-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([div, div_correction], year=2026)
+    assert refs[id(div_correction)] == "Dividende: TESTDIV, 01.02.2026"
+
+
+def test_tax_correction_references_bundled_dividends_and_sales():
+    div1 = parse_ok(make_dividend_event(title="Apple", dt="2026-02-01T10:00:00.000+0000"))
+    div2 = parse_ok(make_dividend_event(title="Microsoft", dt="2026-03-01T10:00:00.000+0000"))
+    div_correction = parse_ok(make_tax_correction_event(2.50, "2026-03-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([div1, div2, div_correction], year=2026)
+    assert refs[id(div_correction)] == "Dividenden: Apple, Microsoft"
+
+    sell1_ev = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell1_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "20,00 €"}}
+    )
+    sell2_ev = make_event(
+        "sell",
+        isin="US0000000021",
+        shares=10,
+        price=90,
+        dt="2026-02-02T10:00:00.000+0000",
+    )
+    sell2_ev["details"]["sections"][1]["data"].append(
+        {"title": "Steuer", "detail": {"text": "30,00 €"}}
+    )
+    sale_correction = parse_ok(make_tax_correction_event(50.0, "2026-03-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references(
+        [parse_ok(sell1_ev), parse_ok(sell2_ev), sale_correction], year=2026
+    )
+    assert refs[id(sale_correction)] == "Verkäufe vom 02.01.2026 und 02.02.2026"
+
+
+def test_tax_correction_reference_omitted_when_not_clear():
+    div = parse_ok(make_dividend_event(net=7.25, tax=2.75, dt="2026-05-01T10:00:00.000+0000"))
+    correction = parse_ok(make_tax_correction_event(149.56, "2026-06-01T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([div, correction], year=2026)
+    assert id(correction) not in refs
+    assert (
+        cv.entry_label({"kind": "tax", "reference": refs.get(id(correction))}) == "Steuerkorrektur"
+    )
+
+
+def test_tax_correction_reference_omitted_for_equal_candidates():
+    div1 = parse_ok(make_dividend_event(title="Apple", dt="2026-02-01T10:00:00.000+0000"))
+    div2 = parse_ok(make_dividend_event(title="Microsoft", dt="2026-03-01T10:00:00.000+0000"))
+    div_correction = parse_ok(make_tax_correction_event(1.25, "2026-03-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([div1, div2, div_correction], year=2026)
+    assert id(div_correction) not in refs
+
+    sales = []
+    for index, dt in enumerate(("2026-01-02", "2026-02-02")):
+        sale_ev = make_event(
+            "sell",
+            isin=f"US000000002{index}",
+            shares=10,
+            price=90,
+            dt=f"{dt}T10:00:00.000+0000",
+        )
+        sale_ev["details"]["sections"][1]["data"].append(
+            {"title": "Steuer", "detail": {"text": "20,00 €"}}
+        )
+        sales.append(parse_ok(sale_ev))
+    sale_correction = parse_ok(make_tax_correction_event(20.0, "2026-03-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([*sales, sale_correction], year=2026)
+    assert id(sale_correction) not in refs
+
+
+def test_tax_correction_reference_crosses_year_boundary():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="IE000TEST001",
+            shares=10,
+            price=100,
+            dt="2025-12-01T10:00:00.000+0000",
+        )
+    )
+    age = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST001",
+            net=0.0,
+            tax=27.5,
+            dt="2025-12-30T10:00:00.000+0000",
+            title="TESTETF",
+            event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+            subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+        )
+    )
+    correction = parse_ok(make_tax_correction_event(27.5, "2026-01-02T10:00:00.000+0000"))
+    refs = cv.tax_correction_references([buy, age, correction], year=2026)
+    assert refs[id(correction)] == "Ausschüttungsgleiche Erträge: TESTETF, 30.12.2025"
+
+
+def test_cli_list_shows_tax_correction_reference(tmp_path):
+    buy = make_event(
+        "buy",
+        isin="IE000TEST001",
+        shares=10,
+        price=100,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    age = make_dividend_event(
+        isin="IE000TEST001",
+        net=0.0,
+        tax=218.85,
+        dt="2026-12-17T10:00:00.000+0000",
+        title="TESTETF",
+        event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+        subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+    )
+    correction = make_tax_correction_event(198.60, "2026-12-18T10:00:00.000+0000")
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, age, correction]), encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Steuerkorrektur (Ausschüttungsgleiche Erträge: TESTETF, 17.12.2026)" in result.stdout
+
+
+def test_cli_attributes_tax_corrections_once(tmp_path, monkeypatch):
+    buy = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=10,
+        fee=0,
+        dt="2026-01-01T00:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000014",
+        shares=10,
+        price=12,
+        fee=0,
+        dt="2026-02-01T00:00:00.000+0000",
+    )
+    tax = make_tax_correction_event(5.5, "2026-03-01T10:00:00.000+0000")
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell, tax]), encoding="utf-8")
+    calls = []
+    original = cv._attribute_tax_corrections
+
+    def counting(trades, year):
+        calls.append(year)
+        return original(trades, year)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cv, "_attribute_tax_corrections", counting)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "--year",
+            "2026",
+            "--list",
+        ],
+    )
+    cv.main()
+    assert calls == [2026]
+
+
+def test_pytr_spec_uses_pr_392_merge_ref():
+    import tr
+
+    assert tr.PYTR_SPEC == "git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge"
