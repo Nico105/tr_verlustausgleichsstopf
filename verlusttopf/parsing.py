@@ -193,6 +193,20 @@ def extract_gross_total(sections):
     return None
 
 
+def _parse_timestamp(ts_raw):
+    """Parse an ISO-8601 timestamp, including 'Z' and '+HHMM' offsets on Python 3.10."""
+    if not ts_raw:
+        return None
+    text = str(ts_raw).strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    else:
+        text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
+    return datetime.fromisoformat(text)
+
+
 def parse_trade_event(ev):
     """Convert one timeline event into a normalized trade, dividend or tax record.
 
@@ -210,8 +224,7 @@ def parse_trade_event(ev):
         status = (ev.get("status") or "").lower()
         if (status and status != "executed") or any(word in subtitle for word in CANCEL_WORDS):
             return None
-        ts_raw = ev.get("timestamp")
-        ts = datetime.fromisoformat(ts_raw.replace("+0000", "+00:00")) if ts_raw else None
+        ts = _parse_timestamp(ev.get("timestamp"))
         amount = (ev.get("amount") or {}).get("value")
         return {
             "timestamp": ts,
@@ -234,8 +247,7 @@ def parse_trade_event(ev):
         status = (ev.get("status") or "").lower()
         if (status and status != "executed") or any(word in subtitle for word in CANCEL_WORDS):
             return None
-        ts_raw = ev.get("timestamp")
-        ts = datetime.fromisoformat(ts_raw.replace("+0000", "+00:00")) if ts_raw else None
+        ts = _parse_timestamp(ev.get("timestamp"))
         sections = (ev.get("details") or {}).get("sections", [])
         rows = extract_rows(sections)
         isin = extract_isin(ev, sections)
@@ -309,8 +321,7 @@ def parse_trade_event(ev):
     else:
         return None
 
-    ts_raw = ev.get("timestamp")
-    ts = datetime.fromisoformat(ts_raw.replace("+0000", "+00:00")) if ts_raw else None
+    ts = _parse_timestamp(ev.get("timestamp"))
     amount_net = (ev.get("amount") or {}).get("value")
 
     sections = (ev.get("details") or {}).get("sections", [])
@@ -327,11 +338,16 @@ def parse_trade_event(ev):
         shares = parse_shares(rows.get("Aktien entfernt"))
         if shares is None:
             shares = parse_shares(rows.get("Aktien") or rows.get("Stück") or rows.get("Anteile"))
-        total = parse_money(rows.get("Bruttoertrag"))
-        if total is None:
+        gross_from_row = parse_money(rows.get("Bruttoertrag"))
+        if gross_from_row is not None:
+            total = gross_from_row
+            gross_total = gross_from_row
+        else:
+            # Fallback rows are net; leave gross_total unset so realized adds tax back.
+            gross_total = None
             total = parse_money(rows.get("Gesamt") or rows.get("Summe"))
-        if total is None and amount_net is not None:
-            total = amount_net
+            if total is None and amount_net is not None:
+                total = amount_net
         fee = 0.0
         tax_raw = parse_money(rows.get("Steuer") if "Steuer" in rows else rows.get("Steuern"))
         tax = abs(tax_raw or 0.0)
@@ -396,5 +412,10 @@ def load_trades(events_path: Path):
         t = parse_trade_event(ev)
         if t:
             trades.append(t)
-    trades.sort(key=lambda x: x["timestamp"])
+    trades.sort(
+        key=lambda x: (
+            x["timestamp"] is None,
+            x["timestamp"].timestamp() if x["timestamp"] is not None else 0.0,
+        )
+    )
     return trades

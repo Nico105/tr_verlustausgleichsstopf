@@ -10,8 +10,24 @@ event time.
 from .constants import AGE_EVENT_TYPE, KEST_RATE
 
 
+def _has_excess_foreign_withholding(tr, gross, tax):
+    """Return True if a non-AT dividend clearly includes foreign tax above 27.5 % total.
+
+    A 1.5-cent buffer above 27.5 % avoids false positives from cent rounding on
+    tiny dividends (e.g. DE 26.375 % + 12.5 % AT KESt or NO 25 % + 12.5 % AT KESt
+    exceed 27.5 % clearly).
+    """
+    isin = str(tr.get("isin") or "")
+    return not isin.startswith("AT") and gross > 0 and tax - gross * KEST_RATE > 0.015
+
+
 def _age_gross_income(tr):
-    """Gross AgE income estimated from withheld tax (tax / 27.5 %)."""
+    """Gross AgE income estimated from withheld tax (tax / 27.5 %).
+
+    Note: TR timeline exports and AgE PDFs only contain the withheld tax, not
+    the OeKB taxable base or creditable foreign withholding tax. This is an
+    approximation when foreign withholding tax reduced the AT KESt on the AgE.
+    """
     return float(tr.get("tax") or 0.0) / KEST_RATE
 
 
@@ -26,6 +42,8 @@ def _dividend_tax_base(tr):
     if str(tr.get("isin") or "").startswith("US"):
         if gross <= 0 or tax / gross < 0.20:
             return 0.0, 0.0
+        return gross, 0.125
+    if _has_excess_foreign_withholding(tr, gross, tax):
         return gross, 0.125
     return gross, KEST_RATE
 
@@ -74,7 +92,12 @@ def _ledger_dividend_income(tr):
     gross = net + tax
     if gross <= 1e-9:
         return 0.0, 0.0
-    rate = 0.125 if str(tr.get("isin") or "").startswith("US") else KEST_RATE
+    rate = (
+        0.125
+        if str(tr.get("isin") or "").startswith("US")
+        or _has_excess_foreign_withholding(tr, gross, tax)
+        else KEST_RATE
+    )
     return gross, rate
 
 

@@ -45,9 +45,10 @@ def _pytr_local_main(argv=None):
     """Run pytr in-process with project-local credentials/cookies."""
     if argv is None:
         argv = sys.argv[1:]
-    import pytr.account as account
-    import pytr.api as api
-    import pytr.main as pytr_main
+    # pytr is provided by the uvx environment at runtime, not by .venv.
+    import pytr.account as account  # pyright: ignore[reportMissingImports]
+    import pytr.api as api  # pyright: ignore[reportMissingImports]
+    import pytr.main as pytr_main  # pyright: ignore[reportMissingImports]
 
     base_dir = local_pytr_dir()
     base_dir.mkdir(parents=True, exist_ok=True)

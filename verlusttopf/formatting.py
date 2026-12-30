@@ -333,6 +333,8 @@ def print_summary(
     dividend_breakdown = _dividend_breakdown(history)
     dividend_product_totals = _dividend_product_totals(history)
     paid_tax = total_paid_tax(history)
+    final_guthaben = history[-1]["positive_balance"] if history else 0.0
+    final_loss_pot = history[-1]["loss_pot"] if history else 0.0
     final_value = history[-1]["saldo"] if history else 0.0
     final_sign = display_sign(final_value)
     sale_color = EVENT_COLORS["Verkauf"]
@@ -546,6 +548,13 @@ def print_summary(
             sub=True,
         )
     )
+    if display_sign(final_guthaben) > 0 and display_sign(final_loss_pot) > 0:
+        split_note = (
+            f"Aufschlüsselung: Guthaben {format_number(final_guthaben)} "
+            f"− Verlusttopf (≈ TR-App) {format_number(final_loss_pot)} "
+            "(noch nicht final ausgeglichen)"
+        )
+        final_rows.append(make_row("", None, split_note, label_styled=split_note, sub=True))
     if final_sign > 0:
         paid_label = _styled(
             "Gezahlte Gesamtsteuer auf Wertpapiere (vgl. Saldozeile Steuerreport)",
@@ -563,6 +572,8 @@ def print_summary(
                 color=COLOR_SUMMARY_TAX,
             )
         )
+        tax_note = "inkl. einbehaltener ausl. Quellensteuer; geschätzte Korrekturen nicht abgezogen"
+        final_rows.append(make_row("", None, tax_note, label_styled=tax_note, sub=True))
 
     def hierarchy_prefix(row):
         return "- " if row["sub"] else ""
@@ -647,6 +658,11 @@ def print_summary(
     print()
     print()
     print(format_heading("Gesamtrechnung", use_color=use_color))
+    print(
+        "Wertpapiere (realisiert) und Steuerkorrekturen oben; Dividenden & AgE "
+        "(brutto, AgE aus Steuer geschätzt) darunter; unten der Jahresendstand "
+        "(§ 93 Abs. 6 EStG, ohne Krypto)."
+    )
     print(border)
     for index in range(max(len(security_rows), len(tax_rows))):
         left_row = security_rows[index] if index < len(security_rows) else None

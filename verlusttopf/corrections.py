@@ -143,6 +143,7 @@ def _subset_sum_matches(tokens, amount):
         key = (index, remaining)
         if key in dead:
             return False
+        found_before = len(results)
         cents, token = values[index]
         if cents <= remaining:
             chosen.append(token)
@@ -151,7 +152,8 @@ def _subset_sum_matches(tokens, amount):
             chosen.pop()
         if search(index + 1, remaining, chosen):
             return True
-        dead.add(key)
+        if len(results) == found_before:
+            dead.add(key)
         return False
 
     search(0, target, [])
@@ -287,6 +289,8 @@ def _attribute_tax_corrections(trades, year, sale_profits=None):
 
     for tr in ordered:
         timestamp = tr["timestamp"]
+        if str(tr.get("instrument_type") or "").strip().lower() == "crypto":
+            continue
         open_tokens[:] = [
             token
             for token in open_tokens
@@ -314,9 +318,11 @@ def _attribute_tax_corrections(trades, year, sale_profits=None):
             continue
 
         if side == "dividend":
+            tax = float(tr.get("tax") or 0.0)
+            if tr.get("event_type") != AGE_EVENT_TYPE and tax <= 1e-9:
+                continue
             state = state_for(timestamp.year)
             gross, rate = _ledger_dividend_income(tr)
-            tax = float(tr.get("tax") or 0.0)
             refundable = estimate_dividend_tax_refund(tr) if tax > 1e-9 else 0.0
             token = None
             if gross > 1e-9:

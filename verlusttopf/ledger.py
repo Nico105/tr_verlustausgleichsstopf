@@ -3,10 +3,10 @@
 from .constants import AGE_EVENT_TYPE, KEST_RATE
 from .corrections import (
     _attribute_tax_corrections,
-    _tax_reference_label,
+    _format_tax_reference_date,
 )
 from .formatting import entry_label
-from .realized import avg_realized_detailed
+from .realized import _is_crypto_trade, _is_tax_free_distribution, avg_realized_detailed
 from .taxstate import (
     TaxState,
     _ledger_dividend_income,
@@ -46,11 +46,12 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
         if tr.get("timestamp")
         and tr["timestamp"].year == year
         and tr.get("side") == "sell"
+        and not _is_crypto_trade(tr)
         and tr.get("shares") is not None
         and tr.get("total") is not None
     ]
     events = []
-    for entry, tr in zip(sales_entries, sell_trades, strict=False):
+    for entry, tr in zip(sales_entries, sell_trades, strict=True):
         events.append(
             {
                 "timestamp": tr["timestamp"],
@@ -66,6 +67,8 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
             continue
         side = tr.get("side")
         if side == "dividend":
+            if _is_tax_free_distribution(tr):
+                continue
             gross, rate = _ledger_dividend_income(tr)
             if gross > 1e-9:
                 events.append(
@@ -114,14 +117,16 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
         if side == "sell":
             entry = event["entry"]
             profit = event["profit"]
-            label = entry_label(entry)
             kind = entry["kind"]
+            description = entry.get("title") or ""
+            if entry.get("isin"):
+                description += f" ({entry['isin']})"
             if kind == "redemption":
                 event_name = "Tilgung"
-                description = label.removeprefix("Tilgung: ")
+                label = f"Tilgung: {description}"
             else:
                 event_name = "Verkauf"
-                description = label
+                label = description
             amount = profit
             tax_value = float((trade or {}).get("tax") or 0.0)
             if profit < -1e-9:
@@ -140,14 +145,11 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
         elif side == "dividend":
             gross = event["gross"]
             rate = event["rate"]
-            label = _tax_reference_label([trade])
             kind = "age" if trade.get("event_type") == AGE_EVENT_TYPE else "dividend"
-            if kind == "age":
-                event_name = "AgE"
-                description = label.removeprefix("AgE: ")
-            else:
-                event_name = "Dividende"
-                description = label.removeprefix("Dividende: ")
+            event_name = "AgE" if kind == "age" else "Dividende"
+            title = trade.get("title") or event_name
+            description = f"{title}, {_format_tax_reference_date(trade)}"
+            label = f"{event_name}: {description}"
             amount = gross
             tax_value = float(trade.get("tax") or 0.0)
             refundable = estimate_dividend_tax_refund(trade) if tax_value > 1e-9 else 0.0

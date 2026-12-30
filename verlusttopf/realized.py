@@ -8,10 +8,28 @@ from .formatting import format_number
 from .taxstate import _age_gross_income
 
 
+def _is_crypto_trade(tr):
+    """Return True for crypto trades, which use a separate pot (§ 93 Abs. 7 EStG)."""
+    return str(tr.get("instrument_type") or "").strip().lower() == "crypto"
+
+
+def _is_tax_free_distribution(tr):
+    """Return True for non-AgE dividends without tax (likely Einlagenrückgewähr)."""
+    if tr.get("side") != "dividend" or tr.get("event_type") == AGE_EVENT_TYPE:
+        return False
+    tax = float(tr.get("tax") or 0.0)
+    net_raw = tr.get("net")
+    net = float(net_raw if net_raw is not None else (tr.get("total") or 0.0))
+    return tax <= 1e-9 and net > 1e-9
+
+
 def _scan_sales(trades, year):
     """Run the moving-average inventory and return realized sale entries.
 
-    Applies AgE cost-basis increases chronologically. Returns
+    Applies AgE cost-basis increases chronologically. Excludes crypto trades
+    from the automatic securities loss pot (§ 93 Abs. 6 vs. Abs. 7 EStG) and
+    warns about non-AgE distributions without withheld tax (likely tax-free
+    Einlagenrückgewähr under § 4 Abs. 12 EStG). Returns
     ``(securities_total, entries, warnings, sale_profits)``: `entries` holds
     sale/redemption entries for `year`; `sale_profits` maps ``id(trade)`` to
     the realized profit of every sell/redemption trade across all years so the
@@ -24,6 +42,18 @@ def _scan_sales(trades, year):
     sale_profits = {}
 
     for tr in trades:
+        if _is_crypto_trade(tr):
+            if (
+                tr.get("side") == "sell"
+                and tr.get("timestamp") is not None
+                and tr["timestamp"].year == year
+            ):
+                warnings.append(
+                    f"Kryptowährung {tr.get('title')} ({tr.get('isin') or 'ISIN fehlt'}) – "
+                    "nicht im automatischen Wertpapier-Verlustausgleichstopf "
+                    "(§ 93 Abs. 6 EStG) berücksichtigt (eigener Topf nach § 93 Abs. 7 EStG)."
+                )
+            continue
         if tr["side"] == "dividend":
             # Ordinary dividends are handled separately by the tax-correction
             # estimator. Taxed AgE increase the fund's acquisition cost.
@@ -39,6 +69,20 @@ def _scan_sales(trades, year):
                             f"AgE {format_number(gross)} € konnte "
                             "nicht den Anschaffungskosten hinzugerechnet werden."
                         )
+            elif (
+                _is_tax_free_distribution(tr)
+                and tr.get("timestamp") is not None
+                and tr["timestamp"].year == year
+            ):
+                net_raw = tr.get("net")
+                net = float(net_raw if net_raw is not None else (tr.get("total") or 0.0))
+                warnings.append(
+                    f"Ausschüttung ohne Steuerabzug für {tr.get('title')} "
+                    f"({tr.get('isin') or 'ISIN fehlt'}) am "
+                    f"{tr['timestamp'].strftime('%d.%m.%Y')} ({format_number(net)} €) – "
+                    "vermutlich steuerfreie Einlagenrückgewähr (§ 4 Abs. 12 EStG); "
+                    "nicht im Verlusttopf angesetzt, Anschaffungskosten ggf. prüfen."
+                )
             continue
         if tr["side"] == "tax":
             continue
@@ -57,9 +101,9 @@ def _scan_sales(trades, year):
             pos["cost"] += cost_add
         else:  # sell or redemption
             # Taxable proceeds are gross before fees and withholding tax. Prefer
-            # the nested transaction table; older events only have outer net
-            # "Summe", so add fee and tax back there.
-            if not tr.get("redemption") and tr.get("gross_total") is not None:
+            # gross_total (nested transaction table or redemption 'Bruttoertrag');
+            # older events only have outer net 'Summe', so add fee and tax back.
+            if tr.get("gross_total") is not None:
                 proceeds = tr["gross_total"]
             else:
                 proceeds = tr["total"] + fee + tax

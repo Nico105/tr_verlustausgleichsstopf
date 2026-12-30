@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -1537,7 +1539,8 @@ def test_summary_dividend_block_lists_product_amounts(tmp_path, monkeypatch, cap
     summary_lines = summary.splitlines()
     border_lines = [line for line in summary_lines if line and set(line) == {"-"}]
     assert border_lines
-    body_lines = [line for line in summary_lines[1:] if line]
+    first_border = summary_lines.index(border_lines[0])
+    body_lines = [line for line in summary_lines[first_border:] if line]
     assert body_lines
     assert all(len(line) == len(border_lines[0]) for line in body_lines)
 
@@ -3238,3 +3241,202 @@ def test_pytr_spec_uses_pr_392_merge_ref():
     import tr
 
     assert tr.PYTR_SPEC == "git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge"
+
+
+def test_taxed_redemption_uses_gross_proceeds_without_double_counting_tax():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="DE000TEST095",
+            shares=1,
+            price=100,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    redemption_ev = make_event(
+        "sell",
+        isin="DE000TEST095",
+        shares=1,
+        price=127.5,
+        fee=0,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    redemption_ev["eventType"] = "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND"
+    redemption_ev["subtitle"] = "Tilgung"
+    redemption_ev["amount"] = {"currency": "EUR", "value": 119.94, "fractionDigits": 2}
+    redemption_ev["details"]["sections"][1]["data"] = [
+        {"title": "Aktien entfernt", "detail": {"text": "1"}},
+        {"title": "Bruttoertrag", "detail": {"text": "127,50 €"}},
+        {"title": "Steuer", "detail": {"text": "7,56 €"}},
+        {"title": "Gesamt", "detail": {"text": "119,94 €"}},
+    ]
+    redemption = parse_ok(redemption_ev)
+    assert abs(redemption["gross_total"] - 127.50) < 1e-6
+    _, entries, warnings, _ = cv.avg_realized_detailed([buy, redemption], year=2026)
+    assert not warnings
+    assert len(entries) == 1
+    assert abs(entries[0]["proceeds"] - 127.50) < 1e-6
+    assert abs(entries[0]["profit"] - 27.50) < 1e-6
+
+
+def test_redemption_net_fallback_adds_tax_back():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="DE000TEST096",
+            shares=1,
+            price=100,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    redemption_ev = make_event(
+        "sell",
+        isin="DE000TEST096",
+        shares=1,
+        price=119.94,
+        fee=0,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    redemption_ev["eventType"] = "SSP_CORPORATE_ACTION_CASH_NON_DIVIDEND"
+    redemption_ev["subtitle"] = "Tilgung"
+    redemption_ev["amount"] = {"currency": "EUR", "value": 119.94, "fractionDigits": 2}
+    redemption_ev["details"]["sections"][1]["data"] = [
+        {"title": "Aktien entfernt", "detail": {"text": "1"}},
+        {"title": "Steuer", "detail": {"text": "7,56 €"}},
+        {"title": "Gesamt", "detail": {"text": "119,94 €"}},
+    ]
+    redemption = parse_ok(redemption_ev)
+    assert redemption["gross_total"] is None
+    _, entries, warnings, _ = cv.avg_realized_detailed([buy, redemption], year=2026)
+    assert not warnings
+    assert len(entries) == 1
+    assert abs(entries[0]["proceeds"] - 127.50) < 1e-6
+    assert abs(entries[0]["profit"] - 27.50) < 1e-6
+
+
+def test_subset_sum_matches_detects_ambiguity_after_single_hit():
+    from verlusttopf.corrections import _subset_sum_matches
+
+    tokens = [{"total": v / 100} for v in (10, 6, 4, 2, 1)]
+    matches = _subset_sum_matches(tokens, 0.13)
+    assert len(matches) == 2
+
+
+def test_load_trades_handles_iso_offsets_z_and_missing_timestamp(tmp_path):
+    ev_z = make_event(
+        "buy",
+        isin="DE000TEST097",
+        shares=1,
+        price=10,
+        dt="2026-01-01T10:00:00.000Z",
+    )
+    ev_offset = make_event(
+        "buy",
+        isin="DE000TEST098",
+        shares=1,
+        price=10,
+        dt="2026-01-01T11:30:00.000+0200",
+    )
+    ev_no_ts = make_event(
+        "buy",
+        isin="DE000TEST099",
+        shares=1,
+        price=10,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    del ev_no_ts["timestamp"]
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([ev_no_ts, ev_z, ev_offset]), encoding="utf-8")
+    trades = cv.load_trades(events_path)
+    assert [t["isin"] for t in trades] == ["DE000TEST098", "DE000TEST097", "DE000TEST099"]
+    assert trades[2]["timestamp"] is None
+
+
+def test_build_loss_pot_history_fails_on_mismatched_sales_entries():
+    buy, sell = make_loss_pair()
+    with pytest.raises(ValueError):
+        cv.build_loss_pot_history([buy, sell], 2026, sales_entries=[])
+
+
+def test_crypto_trades_excluded_from_securities_loss_pot_with_warning():
+    buy = parse_ok(
+        make_event(
+            "buy",
+            isin="XF000BTC0011",
+            shares=1,
+            price=100,
+            dt="2026-01-01T10:00:00.000+0000",
+            instrument_type="crypto",
+        )
+    )
+    sell = parse_ok(
+        make_event(
+            "sell",
+            isin="XF000BTC0011",
+            shares=1,
+            price=80,
+            dt="2026-02-01T10:00:00.000+0000",
+            instrument_type="crypto",
+        )
+    )
+    realized, entries, warnings, _ = cv.avg_realized_detailed([buy, sell], year=2026)
+    assert realized == 0.0
+    assert entries == []
+    assert any("§ 93 Abs. 7 EStG" in w for w in warnings)
+    history = cv.build_loss_pot_history([buy, sell], 2026)
+    assert history == []
+
+
+def test_non_us_dividend_with_excess_foreign_withholding_uses_austrian_rate():
+    de_div = parse_ok(
+        make_dividend_event(
+            isin="DE000TEST001",
+            net=61.12,
+            tax=38.88,
+            dt="2026-03-10T10:00:00.000+0000",
+            title="DE TEST",
+        )
+    )
+    no_div = parse_ok(
+        make_dividend_event(
+            isin="NO000TEST001",
+            net=62.50,
+            tax=37.50,
+            dt="2026-03-15T10:00:00.000+0000",
+            title="NO TEST",
+        )
+    )
+    tiny_eu_div = parse_ok(
+        make_dividend_event(
+            isin="IE000TEST099",
+            net=0.12,
+            tax=0.05,
+            dt="2026-03-20T10:00:00.000+0000",
+            title="IE TINY",
+        )
+    )
+    assert abs(cv.estimate_dividend_tax_refund(de_div) - 12.50) < 1e-6
+    assert abs(cv.estimate_dividend_tax_refund(no_div) - 12.50) < 1e-6
+    # Cent rounding on a tiny 27.5 % dividend must not trigger the 12.5 % branch.
+    assert cv._dividend_tax_base(tiny_eu_div)[1] == cv.KEST_RATE
+    assert abs(cv.estimate_dividend_tax_refund(tiny_eu_div) - 0.05) < 1e-6
+
+
+def test_tax_free_dividend_excluded_from_loss_pot_with_warning():
+    buy, sell = make_loss_pair()
+    tax_free = parse_ok(
+        make_dividend_event(
+            isin="DE000TEST002",
+            net=10.0,
+            tax=0.0,
+            dt="2026-04-05T10:00:00.000+0000",
+            title="DE TAXFREE",
+        )
+    )
+    _, _, warnings, _ = cv.avg_realized_detailed([buy, sell, tax_free], year=2026)
+    assert any("Einlagenrückgewähr" in w for w in warnings)
+    history = cv.build_loss_pot_history([buy, sell, tax_free], 2026)
+    assert not any(row["kind"] == "dividend" for row in history)
+    assert abs(history[-1]["loss_pot"] - 100.0) < 1e-6
