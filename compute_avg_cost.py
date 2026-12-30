@@ -69,7 +69,6 @@ from verlusttopf.formatting import (
     total_paid_tax,
 )
 from verlusttopf.ledger import (
-    _consume_taxed_lots,
     _ledger_dividend_income,
     build_loss_pot_history,
     estimate_pending_tax_corrections,
@@ -85,7 +84,8 @@ from verlusttopf.parsing import (
     parse_shares,
     parse_trade_event,
 )
-from verlusttopf.realized import avg_realized, avg_realized_detailed
+from verlusttopf.realized import _all_sale_profits, avg_realized, avg_realized_detailed
+from verlusttopf.taxstate import TaxState
 
 __all__ = [
     "AGE_EVENT_TYPE",
@@ -113,12 +113,13 @@ __all__ = [
     "SECURITY_CATEGORY_ORDER",
     "TAX_CORRECTION_CATEGORY_ORDER",
     "THOUSANDS_RE",
+    "TaxState",
     "_age_gross_income",
+    "_all_sale_profits",
     "_attribute_tax_corrections",
     "_clean_number",
     "_colors_enabled",
     "_consume_partial_sale_refund",
-    "_consume_taxed_lots",
     "_dividend_breakdown",
     "_dividend_product_totals",
     "_dividend_tax_base",

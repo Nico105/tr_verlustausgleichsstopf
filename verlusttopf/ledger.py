@@ -2,80 +2,16 @@
 
 from .constants import AGE_EVENT_TYPE, KEST_RATE
 from .corrections import (
-    _age_gross_income,
     _attribute_tax_corrections,
     _tax_reference_label,
-    estimate_dividend_tax_refund,
 )
 from .formatting import entry_label
 from .realized import avg_realized_detailed
-
-
-def _ledger_dividend_income(tr):
-    """Return (gross income, tax rate) for loss-pot consumption.
-
-    Unlike the refund estimate, every positive dividend/AgE gross consumes the
-    loss pot, even if a US dividend has only 15 % foreign withholding and no
-    refundable Austrian KESt estimate.
-    """
-    tax = float(tr.get("tax") or 0.0)
-    if tr.get("event_type") == AGE_EVENT_TYPE:
-        return _age_gross_income(tr), KEST_RATE
-    net_raw = tr.get("net")
-    net = float(net_raw if net_raw is not None else (tr.get("total") or 0.0))
-    gross = net + tax
-    if gross <= 1e-9:
-        return 0.0, 0.0
-    rate = 0.125 if str(tr.get("isin") or "").startswith("US") else KEST_RATE
-    return gross, rate
-
-
-def _consume_taxed_lots(amount, source_entries, taxed_lots, available_pot):
-    """Consume previously taxed income by a booked correction.
-
-    Each source entry carries the tax share consumed from that source. Only
-    positive income that was not covered by the loss pot at event time can be
-    offset later by a newly created loss pot. The gross consumption is derived
-    from the correction amount, the consumed tax shares and the tax rates of
-    the source events, capped by the currently available loss pot. Returns the
-    gross amount consumed (rounded to cents).
-    """
-    if not source_entries or amount <= 1e-9 or available_pot <= 1e-9:
-        return 0.0
-    lots = []
-    weights = []
-    total_tax = 0.0
-    for entry in source_entries:
-        source = entry["trade"]
-        tax_share = float(entry.get("tax") or 0.0)
-        lot = taxed_lots.get(id(source))
-        if lot is None or tax_share <= 1e-9:
-            continue
-        remaining = lot["remaining"]
-        rate = lot["rate"]
-        if remaining <= 1e-9 or rate <= 1e-9:
-            continue
-        effective_tax = min(tax_share, remaining * rate)
-        if effective_tax <= 1e-9:
-            continue
-        lots.append(lot)
-        weights.append((effective_tax, rate))
-        total_tax += effective_tax
-    if not lots or total_tax <= 1e-9 or amount > total_tax + 0.05:
-        return 0.0
-    raw_shares = [amount * weight / total_tax / rate for weight, rate in weights]
-    raw_total = sum(raw_shares)
-    if raw_total <= 1e-9:
-        return 0.0
-    consumption = round(raw_total, 2)
-    if consumption > available_pot:
-        consumption = round(available_pot, 2)
-    if consumption <= 1e-9:
-        return 0.0
-    scale = consumption / raw_total
-    for lot, share in zip(lots, raw_shares, strict=True):
-        lot["remaining"] = max(0.0, lot["remaining"] - share * scale)
-    return consumption
+from .taxstate import (
+    TaxState,
+    _ledger_dividend_income,
+    estimate_dividend_tax_refund,
+)
 
 
 def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
@@ -83,13 +19,16 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
 
     The year starts with a 0 EUR loss pot (no carryforward). Events are processed
     in real chronological order: sale losses increase the pot; positive income
-    (sale gains, dividends, AgE gross) consumes it. While the pot is positive,
-    the displayed value is the remaining loss pot. Once it is emptied, positive
-    excess income is tracked as a positive balance and displayed instead of 0;
-    a new loss can create a new pot later. Booked tax corrections consume the
-    pot only when they offset positive income that was previously taxed rather
-    than already covered by the pot. Ambiguous or unmatched corrections have no
-    safe source and therefore do not consume the pot.
+    (sale gains, dividends, AgE gross) consumes it. Excess positive income is
+    tracked in a positive balance. Internally the two buckets stay separate so
+    booked tax corrections can consume the taxed part; the CLI displays the net
+    saldo (`positive_balance - loss_pot`) plus both buckets separately.
+    Each income event stores its remaining refundable tax in a `TaxState` token:
+    refunds of tax on the pot-covered share change neither bucket, refunds of
+    tax on the taxed excess reduce the lot gross and `positive_balance`, and up
+    to that gross the loss pot. Corrections without a unique source are booked
+    against the aggregate refundable-tax pools of the year (pot-covered tax
+    first, then lot tax proportionally by rate) without a source label.
 
     Returns a list of history rows with display values and pot effects.
     """
@@ -155,17 +94,17 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
 
     events.sort(key=event_sort_key)
 
-    loss_pot = 0.0
-    positive_balance = 0.0
-    taxed_lots = {}
+    state = TaxState()
     history = []
     previous_display = 0.0
+    previous_saldo = 0.0
     for event in events:
         timestamp = event["timestamp"]
         side = event["side"]
-        pot_before = loss_pot
+        pot_before = state.loss_pot
         pot_effect = 0.0
-        consumed = 0.0
+        pot_consumed = 0.0
+        gross_consumed = 0.0
         offset_amount = 0.0
         tax_value = 0.0
         event_name = ""
@@ -187,18 +126,17 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
             tax_value = float((trade or {}).get("tax") or 0.0)
             if profit < -1e-9:
                 loss = -profit
-                loss_pot += loss
+                state.add_loss(loss)
                 pot_effect = loss
+                if tax_value > 1e-9:
+                    state.add_refund_token(trade, tax_value)
             elif profit > 1e-9:
-                offset = min(loss_pot, profit)
-                excess = profit - offset
-                loss_pot -= offset
+                offset = state.add_income(trade, profit, tax_value, KEST_RATE, is_sale=True)
                 offset_amount = offset
-                consumed = offset
+                pot_consumed = offset
                 pot_effect = -offset
-                if excess > 1e-9:
-                    positive_balance += excess
-                    taxed_lots[id(trade)] = {"remaining": excess, "rate": KEST_RATE}
+            elif tax_value > 1e-9:
+                state.add_refund_token(trade, tax_value)
         elif side == "dividend":
             gross = event["gross"]
             rate = event["rate"]
@@ -212,18 +150,11 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
                 description = label.removeprefix("Dividende: ")
             amount = gross
             tax_value = float(trade.get("tax") or 0.0)
-            offset = min(loss_pot, gross)
-            excess = gross - offset
-            loss_pot -= offset
+            refundable = estimate_dividend_tax_refund(trade) if tax_value > 1e-9 else 0.0
+            offset = state.add_income(trade, gross, refundable, rate, is_sale=False)
             offset_amount = offset
-            consumed = offset
+            pot_consumed = offset
             pot_effect = -offset
-            if excess > 1e-9:
-                positive_balance += excess
-                taxed_lots[id(trade)] = {
-                    "remaining": excess,
-                    "rate": rate if rate > 1e-9 else KEST_RATE,
-                }
         else:
             amount = event["amount"]
             kind = "tax"
@@ -232,25 +163,31 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
             label = entry_label({"kind": "tax", "reference": references.get(id(trade))})
             tax_value = -amount
             if amount > 1e-9:
-                source_entries = [
-                    entry
-                    for entry in sources.get(id(trade), [])
-                    if entry["trade"].get("timestamp") and entry["trade"]["timestamp"].year == year
-                ]
-                usage = _consume_taxed_lots(amount, source_entries, taxed_lots, loss_pot)
-                if usage > 0:
-                    consumed = usage
-                    loss_pot -= consumed
-                    positive_balance = max(0.0, positive_balance - consumed)
-                    pot_effect = -consumed
+                source_items = sources.get(id(trade), [])
+                result = None
+                if source_items:
+                    result = state.consume_sources(source_items, year=year)
+                else:
+                    result = state.consume_aggregate(amount)
+                if result is not None:
+                    pot_consumed = result["pot_consumed"]
+                    gross_consumed = result["gross"]
+                    pot_effect = -pot_consumed
 
-        pot_emptied = pot_before > 1e-9 and loss_pot <= 1e-9
-        if loss_pot <= 1e-9:
-            loss_pot = 0.0
-        display_pot = loss_pot if loss_pot > 1e-9 else positive_balance
-        display_signed = -loss_pot if loss_pot > 1e-9 else positive_balance
+        pot_emptied = pot_before > 1e-9 and state.loss_pot <= 1e-9
+        if state.loss_pot <= 1e-9:
+            state.loss_pot = 0.0
+        if state.loss_pot > 1e-9:
+            display_pot = state.loss_pot
+            display_signed = -state.loss_pot
+        else:
+            display_pot = state.positive_balance
+            display_signed = state.positive_balance
         display_change = display_signed - previous_display
         previous_display = display_signed
+        saldo = state.positive_balance - state.loss_pot
+        saldo_change = saldo - previous_saldo
+        previous_saldo = saldo
         history.append(
             {
                 "timestamp": timestamp,
@@ -264,13 +201,16 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
                 "instrument_type": (trade or {}).get("instrument_type"),
                 "pot_before": pot_before,
                 "pot_effect": pot_effect,
-                "pot_consumed": consumed,
+                "pot_consumed": pot_consumed,
+                "gross_consumed": gross_consumed,
                 "offset_amount": offset_amount,
-                "loss_pot": loss_pot,
-                "positive_balance": positive_balance,
+                "loss_pot": state.loss_pot,
+                "positive_balance": state.positive_balance,
                 "display_pot": display_pot,
                 "display_signed": display_signed,
                 "display_change": display_change,
+                "saldo": saldo,
+                "saldo_change": saldo_change,
                 "pot_emptied": pot_emptied,
                 "trade": trade,
             }

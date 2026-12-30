@@ -7,8 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .constants import (
+    COLOR_GREEN,
     COLOR_MUTED_GREEN,
     COLOR_MUTED_RED,
+    COLOR_RED,
     COLOR_SUMMARY_TAX,
     COLOR_TABLE_HEADER,
     CSV_DIR,
@@ -41,8 +43,10 @@ def _default_dependencies():
         _colors_enabled=_colors_enabled,
         avg_realized_detailed=avg_realized_detailed,
         build_loss_pot_history=build_loss_pot_history,
+        COLOR_GREEN=COLOR_GREEN,
         COLOR_MUTED_GREEN=COLOR_MUTED_GREEN,
         COLOR_MUTED_RED=COLOR_MUTED_RED,
+        COLOR_RED=COLOR_RED,
         COLOR_SUMMARY_TAX=COLOR_SUMMARY_TAX,
         COLOR_TABLE_HEADER=COLOR_TABLE_HEADER,
         CSV_DIR=CSV_DIR,
@@ -79,6 +83,7 @@ def main(dependencies=None):
         help="Path to all_events.json from pytr dl_docs",
     )
     parser.add_argument(
+        "-y",
         "--year",
         type=int,
         default=datetime.now().year,
@@ -139,12 +144,14 @@ def main(dependencies=None):
             display_items.append((entry["date"], 1, "", index, entry))
         display_items.sort(key=lambda item: item[:4])
 
-        def signed_display_at(day):
-            value = 0.0
+        def buckets_at(day):
+            guthaben = 0.0
+            verlusttopf = 0.0
             for history_row in history:
                 if history_row["date"] <= day:
-                    value = history_row["display_signed"]
-            return value
+                    guthaben = history_row["positive_balance"]
+                    verlusttopf = history_row["loss_pot"]
+            return guthaben, verlusttopf, guthaben - verlusttopf
 
         rows = [
             [
@@ -154,15 +161,21 @@ def main(dependencies=None):
                 "-",
                 "-",
                 "-",
+                deps.format_number(0.0),
+                deps.format_number(0.0),
                 deps.format_signed_cell(0.0),
             ]
         ]
         cell_colors = {}
-        last_pot_value = 0.0
+        last_guthaben = 0.0
+        last_verlusttopf = 0.0
+        last_saldo_value = 0.0
         for _, _, _, _, item in display_items:
             if item.get("kind") == "tax_estimate":
-                signed_pot = signed_display_at(item["date"])
-                last_pot_value = signed_pot
+                guthaben, verlusttopf, saldo = buckets_at(item["date"])
+                last_guthaben = guthaben
+                last_verlusttopf = verlusttopf
+                last_saldo_value = saldo
                 amount = item["profit"]
                 description = item.get("title") or "Dividende"
                 if item.get("isin"):
@@ -177,7 +190,9 @@ def main(dependencies=None):
                         deps.format_signed(amount),
                         "-",
                         "-",
-                        deps.format_signed_cell(signed_pot),
+                        deps.format_number(guthaben),
+                        deps.format_number(verlusttopf),
+                        deps.format_signed_cell(saldo),
                     ]
                 )
                 event_color = deps.EVENT_COLORS.get(event_name)
@@ -186,14 +201,22 @@ def main(dependencies=None):
                 amount_color = deps.sign_color(amount)
                 if amount_color:
                     cell_colors[(row_index, 3)] = amount_color
-                pot_color = deps.sign_color(signed_pot)
-                if pot_color:
-                    cell_colors[(row_index, 6)] = pot_color
+                if deps.display_sign(guthaben) > 0:
+                    cell_colors[(row_index, 6)] = deps.COLOR_GREEN
+                if deps.display_sign(verlusttopf) > 0:
+                    cell_colors[(row_index, 7)] = deps.COLOR_RED
+                saldo_color = deps.sign_color(saldo)
+                if saldo_color:
+                    cell_colors[(row_index, 8)] = saldo_color
                 continue
             amount = item["amount"]
-            change = item["display_change"]
-            signed_pot = item["display_signed"]
-            last_pot_value = signed_pot
+            change = item["saldo_change"]
+            guthaben = item["positive_balance"]
+            verlusttopf = item["loss_pot"]
+            saldo = item["saldo"]
+            last_guthaben = guthaben
+            last_verlusttopf = verlusttopf
+            last_saldo_value = saldo
             row_index = len(rows)
             rows.append(
                 [
@@ -207,7 +230,9 @@ def main(dependencies=None):
                         if item.get("kind") == "tax" and deps.display_sign(change) == 0
                         else deps.format_signed_cell(change)
                     ),
-                    deps.format_signed_cell(signed_pot),
+                    deps.format_number(guthaben),
+                    deps.format_number(verlusttopf),
+                    deps.format_signed_cell(saldo),
                 ]
             )
             event_color = deps.EVENT_COLORS.get(item["event"])
@@ -223,15 +248,19 @@ def main(dependencies=None):
                 cell_colors[(row_index, 5)] = change_color
             if item.get("kind") == "tax" and deps.display_sign(item["tax"]) < 0:
                 cell_colors[(row_index, 4)] = deps.COLOR_MUTED_GREEN
-            pot_color = deps.sign_color(signed_pot)
-            if pot_color:
-                cell_colors[(row_index, 6)] = pot_color
+            if deps.display_sign(guthaben) > 0:
+                cell_colors[(row_index, 6)] = deps.COLOR_GREEN
+            if deps.display_sign(verlusttopf) > 0:
+                cell_colors[(row_index, 7)] = deps.COLOR_RED
+            saldo_color = deps.sign_color(saldo)
+            if saldo_color:
+                cell_colors[(row_index, 8)] = saldo_color
         footer_rows = 0
         bold_cells = set()
         if rows:
             if len(rows) > 1:
                 last_data_index = len(rows) - 1
-                bold_cells.add((last_data_index, 6))
+                bold_cells.add((last_data_index, 8))
             footer_index = len(rows)
             paid_tax = deps.total_paid_tax(history)
             rows.append(
@@ -242,18 +271,32 @@ def main(dependencies=None):
                     deps.format_signed_cell(securities_total),
                     deps.format_tax_cell(paid_tax),
                     "-",
-                    rows[-1][6],
+                    deps.format_number(last_guthaben),
+                    deps.format_number(last_verlusttopf),
+                    deps.format_signed_cell(last_saldo_value),
                 ]
             )
             footer_rows = 1
-            bold_cells.update({(footer_index, 3), (footer_index, 4), (footer_index, 6)})
+            bold_cells.update(
+                {
+                    (footer_index, 3),
+                    (footer_index, 4),
+                    (footer_index, 6),
+                    (footer_index, 7),
+                    (footer_index, 8),
+                }
+            )
             amount_color = deps.sign_color(securities_total)
             if amount_color:
                 cell_colors[(footer_index, 3)] = amount_color
             cell_colors[(footer_index, 4)] = deps.COLOR_SUMMARY_TAX
-            pot_color = deps.sign_color(last_pot_value)
-            if pot_color:
-                cell_colors[(footer_index, 6)] = pot_color
+            if deps.display_sign(last_guthaben) > 0:
+                cell_colors[(footer_index, 6)] = deps.COLOR_GREEN
+            if deps.display_sign(last_verlusttopf) > 0:
+                cell_colors[(footer_index, 7)] = deps.COLOR_RED
+            saldo_color = deps.sign_color(last_saldo_value)
+            if saldo_color:
+                cell_colors[(footer_index, 8)] = saldo_color
         table_width = deps.print_table(
             [
                 "Datum",
@@ -262,10 +305,12 @@ def main(dependencies=None):
                 "Betrag",
                 "Steuer",
                 "T-Änderung",
+                "Guthaben",
                 "Verlusttopf",
+                "Saldo",
             ],
             rows,
-            right_align={3, 4, 5, 6},
+            right_align={3, 4, 5, 6, 7, 8},
             cell_colors=cell_colors,
             bold_cells=bold_cells,
             footer_rows=footer_rows,

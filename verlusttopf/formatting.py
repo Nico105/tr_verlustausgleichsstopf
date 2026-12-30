@@ -333,7 +333,7 @@ def print_summary(
     dividend_breakdown = _dividend_breakdown(history)
     dividend_product_totals = _dividend_product_totals(history)
     paid_tax = total_paid_tax(history)
-    final_value = history[-1]["display_signed"] if history else 0.0
+    final_value = history[-1]["saldo"] if history else 0.0
     final_sign = display_sign(final_value)
     sale_color = EVENT_COLORS["Verkauf"]
     redemption_color = EVENT_COLORS["Tilgung"]

@@ -3,42 +3,25 @@
 from collections import defaultdict
 
 from .constants import AGE_EVENT_TYPE
-from .corrections import _age_gross_income, _attribute_tax_corrections
+from .corrections import _attribute_tax_corrections
 from .formatting import format_number
+from .taxstate import _age_gross_income
 
 
-def avg_realized_detailed(trades, year=2025, include_tax_entries=False, attribution=None):
-    """Compute realized gains using Austrian moving-average method per ISIN.
+def _scan_sales(trades, year):
+    """Run the moving-average inventory and return realized sale entries.
 
-    - One pool (27.5 % KESt) across instruments.
-    - Fees/spesen are ignored (not deductible for private capital assets).
-    - Savings plans, Saveback purchases and redemptions (Tilgung) are included.
-    - Taxed AgE (ausschüttungsgleiche Erträge) increase the fund's cost basis by
-      their gross income (estimated as tax / 27.5 %).
-    - Tax corrections (Steuerkorrektur) are returned separately and included in
-      the total (`realized_total = securities_total + tax_corrections`).
-    - With `include_tax_entries=True`, tax corrections are also appended to the
-      returned entries list (kind='tax') for the full ledger view.
-    - Inventory is updated for all years; only realizations in `year` are reported.
-
-    Returns (realized_total, entries, warnings, tax_corrections). `entries`
-    holds sales/redemptions for the year; with `include_tax_entries=True` it
-    also holds tax correction entries (kind='tax') in chronological order.
-    A precomputed `attribution` from `_attribute_tax_corrections` avoids
-    recomputing tax references.
+    Applies AgE cost-basis increases chronologically. Returns
+    ``(securities_total, entries, warnings, sale_profits)``: `entries` holds
+    sale/redemption entries for `year`; `sale_profits` maps ``id(trade)`` to
+    the realized profit of every sell/redemption trade across all years so the
+    tax state can replay the pot without recomputing the inventory.
     """
-
-    # Moving-average inventory per ISIN: qty = remaining shares, cost = total basis.
     positions = defaultdict(lambda: {"qty": 0.0, "cost": 0.0})
     securities_total = 0.0
-    tax_corrections = 0.0
     per_sale = []
     warnings = []
-    tax_references = {}
-    if include_tax_entries:
-        if attribution is None:
-            attribution = _attribute_tax_corrections(trades, year)
-        tax_references = attribution[0]
+    sale_profits = {}
 
     for tr in trades:
         if tr["side"] == "dividend":
@@ -58,23 +41,6 @@ def avg_realized_detailed(trades, year=2025, include_tax_entries=False, attribut
                         )
             continue
         if tr["side"] == "tax":
-            # Tax corrections affect the yearly total but never the average cost.
-            if tr["timestamp"] and tr["timestamp"].year == year and tr["total"] is not None:
-                tax_corrections += tr["total"]
-                if include_tax_entries:
-                    per_sale.append(
-                        {
-                            "date": tr["timestamp"].date(),
-                            "isin": None,
-                            "title": tr.get("title") or "Steuerkorrektur",
-                            "shares": None,
-                            "proceeds": tr["total"],
-                            "cost_basis": 0.0,
-                            "profit": tr["total"],
-                            "kind": "tax",
-                            "reference": tax_references.get(id(tr)),
-                        }
-                    )
             continue
 
         if tr["shares"] is None or tr["total"] is None:
@@ -114,11 +80,13 @@ def avg_realized_detailed(trades, year=2025, include_tax_entries=False, attribut
             if tr["shares"] - used_qty > 1e-6:
                 missing = format_number(tr["shares"] - used_qty, 4)
                 warnings.append(
-                    f"Kein/zu wenig Bestand für {tr['title']} ({tr['isin']}) – {missing} Stück ohne Anschaffungskosten angesetzt."
+                    f"Kein/zu wenig Bestand für {tr['title']} ({tr['isin']}) – {missing} Stück "
+                    "ohne Anschaffungskosten angesetzt."
                 )
 
-            if tr["timestamp"].year == year:
-                profit = proceeds - cost_basis
+            profit = proceeds - cost_basis
+            sale_profits[id(tr)] = profit
+            if tr["timestamp"] is not None and tr["timestamp"].year == year:
                 securities_total += profit
                 per_sale.append(
                     {
@@ -134,7 +102,65 @@ def avg_realized_detailed(trades, year=2025, include_tax_entries=False, attribut
                         "instrument_type": tr.get("instrument_type"),
                     }
                 )
+    return securities_total, per_sale, warnings, sale_profits
 
+
+def _all_sale_profits(trades):
+    """Return ``{id(trade): profit}`` for all sell/redemption trades."""
+    return _scan_sales(trades, None)[3]
+
+
+def avg_realized_detailed(trades, year=2025, include_tax_entries=False, attribution=None):
+    """Compute realized gains using Austrian moving-average method per ISIN.
+
+    - One pool (27.5 % KESt) across instruments.
+    - Fees/spesen are ignored (not deductible for private capital assets).
+    - Savings plans, Saveback purchases and redemptions (Tilgung) are included.
+    - Taxed AgE (ausschüttungsgleiche Erträge) increase the fund's cost basis by
+      their gross income (estimated as tax / 27.5 %).
+    - Tax corrections (Steuerkorrektur) are returned separately and included in
+      the total (`realized_total = securities_total + tax_corrections`).
+    - With `include_tax_entries=True`, tax corrections are also appended to the
+      returned entries list (kind='tax') in chronological order.
+    - Inventory is updated for all years; only realizations in `year` are reported.
+
+    Returns (realized_total, entries, warnings, tax_corrections). `entries`
+    holds sales/redemptions for the year; with `include_tax_entries=True` it
+    also holds tax correction entries (kind='tax') in chronological order.
+    A precomputed `attribution` from `_attribute_tax_corrections` avoids
+    recomputing tax references.
+    """
+    securities_total, per_sale, warnings, sale_profits = _scan_sales(trades, year)
+    if include_tax_entries and attribution is None:
+        attribution = _attribute_tax_corrections(trades, year, sale_profits=sale_profits)
+    tax_references = attribution[0] if include_tax_entries and attribution else {}
+    tax_corrections = 0.0
+    tax_entries = []
+    for tr in trades:
+        if tr["side"] != "tax":
+            continue
+        # Tax corrections affect the yearly total but never the average cost.
+        if tr["timestamp"] and tr["timestamp"].year == year and tr["total"] is not None:
+            tax_corrections += tr["total"]
+            if include_tax_entries:
+                tax_entries.append(
+                    {
+                        "date": tr["timestamp"].date(),
+                        "isin": None,
+                        "title": tr.get("title") or "Steuerkorrektur",
+                        "shares": None,
+                        "proceeds": tr["total"],
+                        "cost_basis": 0.0,
+                        "profit": tr["total"],
+                        "kind": "tax",
+                        "reference": tax_references.get(id(tr)),
+                    }
+                )
+    if tax_entries:
+        per_sale = sorted(
+            per_sale + tax_entries,
+            key=lambda entry: (entry["date"], 1 if entry["kind"] == "tax" else 0),
+        )
     realized_total = securities_total + tax_corrections
     return realized_total, per_sale, warnings, tax_corrections
 
