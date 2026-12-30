@@ -1,11 +1,8 @@
 """Chronological loss-pot ledger and pending tax-correction estimate."""
 
 from .constants import AGE_EVENT_TYPE, KEST_RATE
-from .corrections import (
-    _attribute_tax_corrections,
-    _format_tax_reference_date,
-)
-from .formatting import entry_label
+from .corrections import _attribute_tax_corrections
+from .formatting import entry_label, format_dividend_calculation, format_sale_description
 from .realized import _is_crypto_trade, _is_tax_free_distribution, avg_realized_detailed
 from .taxstate import (
     TaxState,
@@ -118,9 +115,7 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
             entry = event["entry"]
             profit = event["profit"]
             kind = entry["kind"]
-            description = entry.get("title") or ""
-            if entry.get("isin"):
-                description += f" ({entry['isin']})"
+            description = format_sale_description(entry)
             if kind == "redemption":
                 event_name = "Tilgung"
                 label = f"Tilgung: {description}"
@@ -148,7 +143,11 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
             kind = "age" if trade.get("event_type") == AGE_EVENT_TYPE else "dividend"
             event_name = "AgE" if kind == "age" else "Dividende"
             title = trade.get("title") or event_name
-            description = f"{title}, {_format_tax_reference_date(trade)}"
+            description = title
+            if kind == "dividend":
+                calculation = format_dividend_calculation(trade)
+                if calculation:
+                    description = f"{title}, {calculation}"
             label = f"{event_name}: {description}"
             amount = gross
             tax_value = float(trade.get("tax") or 0.0)
@@ -160,7 +159,7 @@ def build_loss_pot_history(trades, year, sales_entries=None, attribution=None):
         else:
             amount = event["amount"]
             kind = "tax"
-            event_name = "Steuerkorrektur"
+            event_name = "Tax Corr"
             description = references.get(id(trade)) or "keine genaue Zuordnung möglich"
             label = entry_label({"kind": "tax", "reference": references.get(id(trade))})
             tax_value = -amount

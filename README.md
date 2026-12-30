@@ -18,7 +18,7 @@ Voraussetzungen: Python 3.10+, [uv](https://github.com/astral-sh/uv) für `login
 python tr.py login                        # einmalig: Login in TR-App bestätigen (speichert in .pytr/)
 python tr.py export                       # Timeline/Events & PDFs nach tr_export/ laden
 python tr.py calc                         # aktuelles Jahr: Ereignistabelle + Gesamtrechnung
-python tr.py calc --year 2025             # bestimmtes Steuerjahr (Kurzform: -y 2025)
+python tr.py calc --year 2026             # bestimmtes Steuerjahr (Kurzform: -y 26)
 python tr.py calc --securities            # Details pro Verkauf/Tilgung (Kurzform: --sec)
 ```
 

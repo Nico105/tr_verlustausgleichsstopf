@@ -4,7 +4,7 @@ Diese Datei ergänzt die [README.md](../README.md) um genauere Erklärungen zur 
 
 ## Verlusttopf- und Lot-Logik
 
-- Jedes Steuerjahr startet mit `Guthaben = 0`, `Verlusttopf = 0` und `Saldo = 0` (Zeile `Initialisierung` am `<Jahr>-01-01`).
+- Jedes Steuerjahr startet mit `Guthaben = 0`, `Verlusttopf = 0` und `Saldo = 0` (Zeile `VT-Reset` am `<Jahr>-01-01`).
 - Verluste erhöhen den `Verlusttopf`. Positive Erträge (realisierte Gewinne, Dividenden brutto inkl. ausländischer Quellensteuer, geschätzte AgE brutto) verbrauchen zuerst den `Verlusttopf`; der Überschuss wird im `Guthaben` als separates Lot gespeichert.
 - Jeder positive Ertrag teilt die erstattbare Steuer in zwei Anteile:
   - **`offset`**: Steuer auf den Anteil, der bereits beim Ereignis vom Verlusttopf gedeckt war. Eine Erstattung davon ändert weder `Guthaben` noch `Verlusttopf`.
@@ -14,6 +14,8 @@ Diese Datei ergänzt die [README.md](../README.md) um genauere Erklärungen zur 
   - Verkäufe: Erlös = Bruttoerlös vor Gebühr und Steuer (`gross_total` aus der inneren Transaktionstabelle; sonst Netto-`Summe` + Gebühr + Steuer).
   - Tilgungen (`Tilgung`): zählen als Verkauf mit `Bruttoertrag` (oder Netto-Fallback + Steuer) und gleitender Kostenbasis des Zertifikats.
 - AgE (ausschüttungsgleiche Erträge) erhöhen die Anschaffungskosten des Fonds um den geschätzten Bruttoertrag (`Steuer / 27,5 %`).
+- Bei Dividenden zeigt die Beschreibung zusätzlich `X Stk. * Dividende je Aktie = Gesamt` in der Währung aus dem Export (`€`, `$`, `NOK`, ...); der Tabellen-`Betrag` bleibt in Euro. Bei mehr als einem Währungszeichen entfällt eine auffüllende zweite Null (`10,00 NOK` → `10,0 NOK`).
+- Bei Verkäufen zeigt die Beschreibung `Titel, X Stk. (ISIN)`, wenn der Titel nicht mit `Long` oder `Short` beginnt und die Beschreibung höchstens 60 Zeichen lang bleibt; sonst und bei Tilgungen bleibt es bei `Titel (ISIN)`.
 
 ## Zuordnung und Schätzung von Steuerkorrekturen
 
@@ -25,7 +27,7 @@ Gebuchte `SSP_TAX_CORRECTION`-Events werden chronologisch offenen erstattbaren S
 4. **Teil-Erstattung gegen älteste offene Verkaufssteuern** (falls der Betrag die Summe offener Verkaufssteuern nicht übersteigt).
 5. **Fallback ohne eindeutige Quelle:** verbraucht die offenen erstattbaren Steuern des Buchungsjahres (zuerst `offset`, dann `tax` anteilig nach Satz) und bleibt ohne Quellenreferenz; übersteigt der Betrag die offene Steuer um mehr als `0,05 €`, bleibt er wirkungslos.
 
-Eine **`Steuerkorrektur (geschätzt)`** wird für versteuerte Dividenden/AgE nach der letzten dividendenbezogenen Steuerkorrektur angezeigt, begrenzt durch den zum jeweiligen Termin verfügbaren Verlusttopf:
+Eine **`Tax Corr est.`** (geschätzte Steuerkorrektur) wird für versteuerte Dividenden/AgE nach der letzten dividendenbezogenen Steuerkorrektur angezeigt, begrenzt durch den zum jeweiligen Termin verfügbaren Verlusttopf:
 
 - **US-Dividenden:** `12,5 %` des Bruttoertrags (15 % US-Quellensteuer ist nicht über den Verlustausgleich erstattbar).
 - **Nicht-AT-Dividenden mit offensichtlicher Quellensteuer > 15 %** (`tax - gross * 27,5 % > 1,5 ct`, z. B. DE/NO): ebenfalls `12,5 %` AT-KESt.
@@ -51,6 +53,7 @@ python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026
 python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026 --securities
 ```
 
+- `--year` versteht volle Jahre (`2026`) und Kurzformen (`26` = 2026, `5` = 2005).
 - Die CSV wird nach `CSV/verlusttopf_<jahr>_sales.csv` geschrieben (relativ zum aktuellen Arbeitsordner; über `tr.py calc` immer im Projektordner).
 - Enthält nur Verkäufe und Tilgungen (keine Steuerkorrekturen).
 - Spalten (`;`-getrennt, Dezimalkomma): `date;title;isin;shares;proceeds_eur;cost_basis_eur;profit_eur`.

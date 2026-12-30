@@ -14,8 +14,13 @@ from .taxstate import (  # noqa: F401  (re-exported for existing imports)
 )
 
 
+def _format_reference_day(value):
+    """Format a date or datetime as day.month without the year."""
+    return f"{value.day:02d}.{value.month:02d}."
+
+
 def _format_tax_reference_date(tr):
-    return tr["timestamp"].strftime("%d.%m.%Y")
+    return _format_reference_day(tr["timestamp"])
 
 
 def _tax_reference_label(items):
@@ -31,10 +36,8 @@ def _tax_reference_label(items):
                 parts.append(tr["isin"])
             parts.append(_format_tax_reference_date(tr))
             return f"{kind}: " + ", ".join(parts)
-        dates = sorted(
-            {_format_tax_reference_date(tr) for tr in items},
-            key=lambda date: (date[6:], date[3:5], date[:2]),
-        )
+        dated = sorted({tr["timestamp"].date() for tr in items})
+        dates = list(dict.fromkeys(_format_reference_day(day) for day in dated))
         if len(dates) == 1:
             return f"Verkäufe vom {dates[0]}"
         return "Verkäufe vom " + ", ".join(dates[:-1]) + " und " + dates[-1]

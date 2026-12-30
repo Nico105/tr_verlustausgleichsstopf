@@ -16,13 +16,19 @@ from .constants import (
     COLOR_TABLE_HEADER,
     EVENT_COLORS,
     INSTRUMENT_TYPE_LABELS,
+    MAX_DESCRIPTION_WIDTH,
     SECURITY_CATEGORY_ORDER,
     TAX_CORRECTION_CATEGORY_ORDER,
+    WRAP_CONTINUATION_INDENT,
 )
 
 # Gap in spaces between the securities text block and the `|` separator of
 # the tax-correction block in the summary (two 8-column tab stops).
 SUMMARY_BLOCK_GAP = 16
+# Prefixes on wrapped tax-reference continuation lines that use a hanging indent
+# for further wrapped titles.
+DIVS_LABEL = "Divs:"
+HANGING_CONTINUATION_LABELS = (DIVS_LABEL, "AgE:")
 
 
 def format_number(value, decimals=2, *, signed=False):
@@ -46,6 +52,50 @@ def format_shares(value):
         return ""
     text = f"{value:.6f}".rstrip("0").rstrip(".")
     return (text or "0").replace(".", ",")
+
+
+def _format_dividend_value(value, *, compact):
+    """Format a dividend calculation number; compact drops a trailing zero cent."""
+    text = format_number(value)
+    if compact and text.endswith("0"):
+        text = text[:-1]
+    return text
+
+
+def format_dividend_calculation(trade):
+    """Format the per-share calculation shown in dividend descriptions."""
+    shares = trade.get("shares")
+    price = trade.get("price")
+    if shares is None or price is None:
+        return ""
+    currency = str(trade.get("price_currency") or "").strip()
+    suffix = f" {currency}" if currency else ""
+    compact = len(currency) > 1
+    price_text = _format_dividend_value(price, compact=compact)
+    total_text = _format_dividend_value(shares * price, compact=compact)
+    return f"{format_shares(shares)} Stk. * {price_text}{suffix} = {total_text}{suffix}"
+
+
+def format_sale_description(entry):
+    """Format a sale/redemption description; regular sales may add shares."""
+    title = entry.get("title") or ""
+    isin = entry.get("isin")
+    description = title
+    if isin:
+        description += f" ({isin})"
+    shares = entry.get("shares")
+    if (
+        entry.get("kind") == "sale"
+        and title
+        and shares is not None
+        and not title.lower().startswith(("long", "short"))
+    ):
+        candidate = f"{title}, {format_shares(shares)} Stk."
+        if isin:
+            candidate += f" ({isin})"
+        if len(candidate) <= MAX_DESCRIPTION_WIDTH:
+            description = candidate
+    return description
 
 
 def entry_label(entry):
@@ -127,7 +177,7 @@ def _dividend_product_totals(history):
         trade = row.get("trade") or {}
         title = str(trade.get("title") or "").strip()
         if not title:
-            title = str(row.get("description") or "").rsplit(", ", 1)[0].strip() or "?"
+            title = str(row.get("description") or "").strip() or "?"
         isin = str(trade.get("isin") or "").strip()
         key = (title, isin)
         products = raw[category]
@@ -235,21 +285,79 @@ def format_tax_cell(value):
     return format_number(value)
 
 
+def _wrap_cell_text(text, max_width):
+    """Wrap a cell into lines of at most `max_width`, preferring `; ` breaks.
+
+    Multi-part references break at semicolon boundaries first. A single part
+    that is still too long wraps at spaces; overlong words are hard-split.
+    A continuation line starting with `Dividenden:` is shortened to `Divs:`.
+    """
+    if len(text) <= max_width:
+        return [text]
+    parts = text.split("; ")
+    segments = [part + ";" for part in parts[:-1]] + [parts[-1]]
+    lines = []
+    for segment in segments:
+        if len(segment) <= max_width:
+            chunks = [segment]
+        else:
+            chunks = []
+            current = ""
+            for word in segment.split(" "):
+                remaining = word
+                while len(remaining) > max_width:
+                    if current:
+                        chunks.append(current)
+                        current = ""
+                    chunks.append(remaining[:max_width])
+                    remaining = remaining[max_width:]
+                if not remaining:
+                    continue
+                candidate = f"{current} {remaining}" if current else remaining
+                if len(candidate) <= max_width:
+                    current = candidate
+                else:
+                    if current:
+                        chunks.append(current)
+                    current = remaining
+            if current:
+                chunks.append(current)
+        for chunk in chunks:
+            if lines and len(lines[-1]) + 1 + len(chunk) <= max_width:
+                lines[-1] += " " + chunk
+            else:
+                lines.append(chunk)
+    for index in range(1, len(lines)):
+        if lines[index].startswith("Dividenden:"):
+            lines[index] = DIVS_LABEL + lines[index][len("Dividenden:") :]
+    return lines or [""]
+
+
 def print_table(
     headers,
     rows,
     right_align=(),
     cell_colors=None,
+    cell_prefix_colors=None,
     bold_cells=None,
     footer_rows=0,
     use_color=None,
+    wrap_columns=None,
 ):
     """Print an ASCII table with fixed column widths and aligned '|' separators.
 
     Text columns are left-aligned; columns listed in `right_align` are right-aligned.
     The column headers use `COLOR_TABLE_HEADER` when color is enabled. Optional
     `cell_colors` maps `(row_index, column_index)` to an ANSI color code;
+    `cell_prefix_colors` maps `(row_index, column_index)` to `(length, color)`
+    and colors only that many visible characters at the start of the cell;
     `bold_cells` is a set of `(row_index, column_index)` cells rendered bold.
+    Optional `wrap_columns` maps column indices to a maximum visible width;
+    longer data cells wrap into continuation rows where only the wrapped
+    columns contain text. Continuation lines are indented by four spaces;
+    lines after a `Divs:` or `AgE:` continuation get extra spaces (label width
+    plus its trailing space) so they align under the first title. Footer rows
+    are never wrapped.
     Every table has a border line before and after the header and is closed by a
     border line. The last `footer_rows` rows are also separated from the data
     rows by a border line. Styles are applied after padding so alignment stays
@@ -260,22 +368,114 @@ def print_table(
         return None
     if use_color is None:
         use_color = _colors_enabled()
-    table = [[str(c) for c in headers]] + [[str(c) for c in row] for row in rows]
-    widths = [max(len(row[i]) for row in table) for i in range(len(headers))]
+    headers = [str(c) for c in headers]
+    logical_rows = [[str(c) for c in row] for row in rows]
     right = set(right_align)
     bold = set(bold_cells or ())
-    footer_rows = max(0, min(footer_rows, len(rows)))
+    footer_rows = max(0, min(footer_rows, len(logical_rows)))
+    data_row_count = len(logical_rows) - footer_rows
+    wrap = dict(wrap_columns or ())
+
+    indent = " " * WRAP_CONTINUATION_INDENT
+    prefix_specs = dict(cell_prefix_colors or ())
+    wrapped = []
+    wrapped_prefixes = []
+    for row_index, row in enumerate(logical_rows):
+        if row_index >= data_row_count:
+            wrapped.append([[cell] for cell in row])
+            wrapped_prefixes.append({})
+        else:
+            row_lines = []
+            row_prefixes = {}
+            for col, cell in enumerate(row):
+                prefix_spec = prefix_specs.get((row_index, col))
+                if col in wrap:
+                    lines = _wrap_cell_text(cell, wrap[col])
+                    formatted_lines = [lines[0]]
+                    hanging_indent = ""
+                    for line in lines[1:]:
+                        formatted_lines.append(indent + hanging_indent + line)
+                        for label in HANGING_CONTINUATION_LABELS:
+                            if line.startswith(label):
+                                hanging_indent = " " * (len(label) + 1)
+                                break
+                    row_lines.append(formatted_lines)
+                    if prefix_spec:
+                        prefix_len, prefix_color = prefix_spec
+                        counts = []
+                        pos = 0
+                        for line in lines:
+                            start = cell.find(line, pos)
+                            if start < 0:
+                                start = pos
+                            end = start + len(line)
+                            overlap = max(0, min(end, prefix_len) - start)
+                            counts.append((overlap, prefix_color))
+                            pos = end
+                        row_prefixes[col] = counts
+                else:
+                    row_lines.append([cell])
+                    if prefix_spec:
+                        prefix_len, prefix_color = prefix_spec
+                        row_prefixes[col] = [(min(len(cell), prefix_len), prefix_color)]
+            wrapped.append(row_lines)
+            wrapped_prefixes.append(row_prefixes)
+
+    widths = []
+    for col in range(len(headers)):
+        width = len(headers[col])
+        for cell_lines in wrapped:
+            width = max(width, *(len(line) for line in cell_lines[col]))
+        widths.append(width)
+
+    physical_rows = []
+    physical_colors = {}
+    physical_prefix_colors = {}
+    physical_bold = set()
+    for logical_index, cell_lines in enumerate(wrapped):
+        line_count = max(len(lines) for lines in cell_lines)
+        for line_index in range(line_count):
+            physical_index = len(physical_rows)
+            physical_rows.append(
+                [lines[line_index] if line_index < len(lines) else "" for lines in cell_lines]
+            )
+            for col in range(len(headers)):
+                if line_index == 0 or (col in wrap and line_index < len(cell_lines[col])):
+                    if cell_colors and (logical_index, col) in cell_colors:
+                        physical_colors[(physical_index, col)] = cell_colors[(logical_index, col)]
+                    if (logical_index, col) in bold:
+                        physical_bold.add((physical_index, col))
+                    prefix_counts = wrapped_prefixes[logical_index].get(col)
+                    if prefix_counts and line_index < len(prefix_counts):
+                        count, prefix_color = prefix_counts[line_index]
+                        if count > 0:
+                            physical_prefix_colors[(physical_index, col)] = (
+                                count,
+                                prefix_color,
+                            )
 
     def format_row(cells, align_right, row_index):
         parts = []
         for i, cell in enumerate(cells):
             text = str(cell)
-            if row_index < 0:
-                color = COLOR_TABLE_HEADER
+            stripped = text.lstrip(" ")
+            leading_spaces = text[: len(text) - len(stripped)]
+            color = COLOR_TABLE_HEADER if row_index < 0 else physical_colors.get((row_index, i))
+            is_bold = row_index >= 0 and (row_index, i) in physical_bold
+            prefix_style = physical_prefix_colors.get((row_index, i))
+            if color is None and prefix_style and not is_bold:
+                prefix_count, prefix_color = prefix_style
+                prefix_count = max(0, min(prefix_count, len(stripped)))
+                if use_color and prefix_count > 0:
+                    styled = (
+                        f"{prefix_color}{stripped[:prefix_count]}{ANSI_RESET}"
+                        f"{stripped[prefix_count:]}"
+                    )
+                else:
+                    styled = stripped
             else:
-                color = cell_colors.get((row_index, i)) if cell_colors else None
-            is_bold = row_index >= 0 and (row_index, i) in bold
-            shown = _styled(text, color, bold=is_bold, use_color=use_color)
+                styled = _styled(stripped, color, bold=is_bold, use_color=use_color)
+            shown = leading_spaces + styled
             padding = widths[i] - len(text)
             if i in right and align_right:
                 parts.append(" " * padding + shown)
@@ -287,12 +487,12 @@ def print_table(
     print(border)
     print(format_row(headers, False, -1))
     print(border)
-    data_row_count = len(rows) - footer_rows
-    for index, row in enumerate(rows[:data_row_count]):
+    physical_data_count = len(physical_rows) - footer_rows
+    for index, row in enumerate(physical_rows[:physical_data_count]):
         print(format_row(row, True, index))
     if footer_rows:
         print(border)
-        for index, row in enumerate(rows[data_row_count:], start=data_row_count):
+        for index, row in enumerate(physical_rows[physical_data_count:], start=physical_data_count):
             print(format_row(row, True, index))
     print(border)
     return len(border)
@@ -341,8 +541,8 @@ def print_summary(
     redemption_color = EVENT_COLORS["Tilgung"]
     dividend_color = EVENT_COLORS["Dividende"]
     age_color = EVENT_COLORS["AgE"]
-    tax_color = EVENT_COLORS["Steuerkorrektur"]
-    estimate_color = EVENT_COLORS["Steuerkorrektur (geschätzt)"]
+    tax_color = EVENT_COLORS["Tax Corr"]
+    estimate_color = EVENT_COLORS["Tax Corr est."]
     correction_colors = {
         "aus Verkäufen": sale_color,
         "aus Tilgungen": redemption_color,

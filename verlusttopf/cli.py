@@ -15,6 +15,7 @@ from .constants import (
     COLOR_TABLE_HEADER,
     CSV_DIR,
     EVENT_COLORS,
+    MAX_DESCRIPTION_WIDTH,
 )
 from .corrections import _attribute_tax_corrections
 from .formatting import (
@@ -34,6 +35,15 @@ from .formatting import (
 from .ledger import build_loss_pot_history, estimate_pending_tax_corrections
 from .parsing import load_trades
 from .realized import avg_realized_detailed
+
+COLUMN_LEGEND = (
+    "Betrag - Gewinn/Verlust, Dividende/AgE brutto oder Korrekturbetrag",
+    "Steuer - einbehaltene Steuer (positiv) oder Erstattung (negativ)",
+    "T-Änderung - Änderung des Saldo gegenüber der vorherigen Zeile",
+    "Guthaben - versteuerte Erträge, noch mit Verlusten verrechenbar",
+    "V-Topf - offener Verlusttopf (noch nicht verrechnete Verluste)",
+    "Saldo - Guthaben − V-Topf",
+)
 
 
 def _default_dependencies():
@@ -67,6 +77,21 @@ def _default_dependencies():
     )
 
 
+def _parse_year(value):
+    """Parse a tax year as full year (2025) or short form (25, 5 → 2005)."""
+    text = str(value).strip()
+    if (
+        text.isascii()
+        and text.isdigit()
+        and (len(text) in (1, 2) or (len(text) == 4 and text[0] != "0"))
+    ):
+        number = int(text)
+        return number + 2000 if len(text) <= 2 else number
+    raise argparse.ArgumentTypeError(
+        f"Ungültiges Jahr: {value!r}. Erlaubt: 2026, 26 oder 5 (für 2005)."
+    )
+
+
 def main(dependencies=None):
     """CLI entry point: parse arguments, calculate result, print report, write CSV.
 
@@ -85,9 +110,9 @@ def main(dependencies=None):
     parser.add_argument(
         "-y",
         "--year",
-        type=int,
+        type=_parse_year,
         default=datetime.now().year,
-        help="Tax year to evaluate (default: current year)",
+        help="Tax year to evaluate: 2026, 26 or 5 (for 2005); default: current year",
     )
     view_group = parser.add_mutually_exclusive_group()
     view_group.add_argument(
@@ -137,6 +162,9 @@ def main(dependencies=None):
     if not args.securities:
         print()
         print_heading(f"Topfrelevante Buchungen {args.year}:")
+        for line in COLUMN_LEGEND:
+            print(line)
+        print()
         display_items = []
         for index, row in enumerate(history):
             display_items.append((row["date"], 0, row["timestamp"].isoformat(), index, row))
@@ -156,8 +184,8 @@ def main(dependencies=None):
         rows = [
             [
                 f"{args.year}-01-01",
-                "Initialisierung",
-                "Verlustausgleichstopf",
+                "VT-Reset",
+                "Jahresstart: V-Topf auf 0 gesetzt",
                 "-",
                 "-",
                 "-",
@@ -167,6 +195,7 @@ def main(dependencies=None):
             ]
         ]
         cell_colors = {}
+        prefix_colors = {}
         last_guthaben = 0.0
         last_verlusttopf = 0.0
         last_saldo_value = 0.0
@@ -181,7 +210,7 @@ def main(dependencies=None):
                 if item.get("isin"):
                     description += f" ({item['isin']})"
                 row_index = len(rows)
-                event_name = "Steuerkorrektur (geschätzt)"
+                event_name = "Tax Corr est."
                 rows.append(
                     [
                         item["date"],
@@ -218,12 +247,13 @@ def main(dependencies=None):
             last_verlusttopf = verlusttopf
             last_saldo_value = saldo
             row_index = len(rows)
+            is_age = item.get("kind") == "age"
             rows.append(
                 [
                     item["date"],
                     item["event"],
                     item["description"],
-                    deps.format_signed(amount),
+                    deps.format_number(amount) if is_age else deps.format_signed(amount),
                     deps.format_tax_cell(item["tax"]),
                     (
                         "-"
@@ -238,11 +268,26 @@ def main(dependencies=None):
             event_color = deps.EVENT_COLORS.get(item["event"])
             if event_color:
                 cell_colors[(row_index, 1)] = event_color
-                if item["kind"] in ("dividend", "age"):
+                if item["kind"] == "age":
                     cell_colors[(row_index, 2)] = event_color
-            amount_color = deps.sign_color(amount)
-            if amount_color:
-                cell_colors[(row_index, 3)] = amount_color
+                elif item["kind"] == "dividend":
+                    title = str((item.get("trade") or {}).get("title") or item["event"])
+                    prefix_len = (
+                        len(title)
+                        if item["description"].startswith(title)
+                        else len(item["description"])
+                    )
+                    if prefix_len:
+                        prefix_colors[(row_index, 2)] = (prefix_len, event_color)
+            if is_age:
+                if event_color:
+                    cell_colors[(row_index, 3)] = event_color
+                if deps.display_sign(item["tax"]) != 0:
+                    cell_colors[(row_index, 4)] = deps.COLOR_RED
+            else:
+                amount_color = deps.sign_color(amount)
+                if amount_color:
+                    cell_colors[(row_index, 3)] = amount_color
             change_color = deps.sign_color(change, deps.COLOR_MUTED_GREEN, deps.COLOR_MUTED_RED)
             if change_color:
                 cell_colors[(row_index, 5)] = change_color
@@ -306,15 +351,17 @@ def main(dependencies=None):
                 "Steuer",
                 "T-Änderung",
                 "Guthaben",
-                "Verlusttopf",
+                "V-Topf",
                 "Saldo",
             ],
             rows,
             right_align={3, 4, 5, 6, 7, 8},
             cell_colors=cell_colors,
+            cell_prefix_colors=prefix_colors,
             bold_cells=bold_cells,
             footer_rows=footer_rows,
             use_color=use_color,
+            wrap_columns={2: MAX_DESCRIPTION_WIDTH},
         )
         deps.print_summary(
             args.year,
@@ -373,6 +420,7 @@ def main(dependencies=None):
             right_align={3, 4, 5, 6, 7},
             cell_colors=cell_colors,
             use_color=use_color,
+            wrap_columns={2: MAX_DESCRIPTION_WIDTH},
         )
         deps.print_summary(
             args.year,

@@ -14,7 +14,7 @@ Die Nutzeranleitung steht in `README.md`, weiterführende Details in `docs/DETAI
 - `corrections.py`: Zuordnung gebuchter Steuerkorrekturen (inkl. Memoisierungs-Fix in `_subset_sum_matches`: `dead.add(key)` nur ohne neuen Treffer) und Referenztexte.
 - `ledger.py`: chronologischer Verlusttopf (`zip(..., strict=True)`) und Schätzung offener Steuerkorrekturen.
 - `formatting.py`: Zahlen-/Farbformatierung, Produktgruppen, Tabellen und `Gesamtrechnung`.
-- `cli.py`: CLI-Ablauf, Ausgabe und CSV-Export.
+- `cli.py`: CLI-Ablauf, Jahres-Parsing (`25` → 2025, `5` → 2005), Ausgabe und CSV-Export.
 
 `compute_avg_cost.py` bleibt als dünner Kompatibilitäts-Einstieg erhalten und übergibt seinen Modul-Namespace an `verlusttopf.cli.main()`, damit Monkeypatches (z. B. `load_trades`, `_attribute_tax_corrections`, `_colors_enabled`, `avg_realized_detailed`, `print_table`, `print_summary`, `CSV_DIR`) weiter wirken.
 
@@ -29,7 +29,7 @@ Die Nutzeranleitung steht in `README.md`, weiterführende Details in `docs/DETAI
   - **Steuerfreie Ausschüttungen** (Nicht-AgE mit `tax == 0` und `net > 0`) werden nicht in den § 93 Abs. 6 Verlusttopf gebucht und erzeugen eine Warnung (Hinweis auf mögliche Einlagenrückgewähr, § 4 Abs. 12 EStG).
   - **AgE** erhöhen die Anschaffungskosten des Fonds um den geschätzten Bruttoertrag (`tax / 27,5 %`). TR-Exporte und AgE-PDFs enthalten keine OeKB-Daten oder QSt-Anrechnung; im Docstring von `_age_gross_income()` vermerkt.
   - **Ausländische Quellensteuer:** Für US-Dividenden und Nicht-`AT`-Dividenden mit `_has_excess_foreign_withholding()` wird sowohl in `_dividend_tax_base()` als auch in `_ledger_dividend_income()` mit `12,5 %` AT-KESt gerechnet.
-- **Chronologischer Verlusttopf (`TaxState`):** Jedes Jahr startet bei `0`; Verluste erhöhen `loss_pot`, positive Erträge verbrauchen ihn und legen den Überschuss in `positive_balance` ab. Angezeigt werden `Guthaben` (`positive_balance`), `Verlusttopf` (`loss_pot`, entspricht der TR-App-Anzeige) und `Saldo` (`positive_balance - loss_pot`).
+- **Chronologischer Verlusttopf (`TaxState`):** Jedes Jahr startet bei `0`; Verluste erhöhen `loss_pot`, positive Erträge verbrauchen ihn und legen den Überschuss in `positive_balance` ab. Angezeigt werden `Guthaben` (`positive_balance`), `V-Topf` (`loss_pot`, entspricht der TR-App-Anzeige) und `Saldo` (`positive_balance - loss_pot`).
   - Jedes positive Einkommen speichert `offset` (topfgedeckter Steueranteil) und `tax` (Steuer auf Überschuss `remaining`). Korrekturen tilgen zuerst `offset` (keine Wirkung auf Topf/Guthaben), dann `tax` (`positive_balance` und `loss_pot` sinken um `tax / rate`, soweit der Topf reicht).
   - Ohne eindeutige Quelle nutzt das Ledger `consume_aggregate(amount)` (zuerst `offset`, dann `tax` anteilig je Satz; Beträge > offene Steuer + `0,05 €` bleiben wirkungslos).
 - Stornierte, abgelaufene, abgelehnte oder nicht ausgeführte Orders und Steuerkorrekturen werden ignoriert.
@@ -38,7 +38,7 @@ Die Nutzeranleitung steht in `README.md`, weiterführende Details in `docs/DETAI
 
 - `TRADING_SAVINGSPLAN_EXECUTED` (`Sparplan ausgeführt`) und `SAVEBACK_AGGREGATE` (`Saveback`) sind Käufe, auch ohne „Kauf“ im Untertitel; Sparpläne können ein verschachteltes `action.payload` enthalten.
 - Bei `Tilgung` stehen `Aktien entfernt` (`Übersicht`) und `Bruttoertrag`/`Steuer`/`Gesamt` (`Geschäft`) in getrennten Tabellen; die ISIN liegt im Details-Header-Icon (`logos/<ISIN>/v2`), nicht im Top-Level-Avatar.
-- Bardividenden existieren in zwei Layouts (`Übersicht`/`Geschäft` + `Steuer` + Icon-Dict vs. `Überblick`/`Transaktion` + `Steuern` + Icon-String).
+- Bardividenden existieren in zwei Layouts (`Übersicht`/`Geschäft` + `Steuer` + Icon-Dict vs. `Überblick`/`Transaktion` + `Steuern` + Icon-String). Die Stückzahl steht in `Aktien`, die Dividende je Aktie in `Dividende pro Aktie`/`Dividende je Aktie` (Originalwährung); der Event-Betrag ist EUR.
 - Gemischte DE/EN-Zahlenformate (`1.000 × 12,34 €`, `0.123456 x 9,99 €`, `123.000000`).
 - Äußeres `Summe` ist netto; bei Mini-Verkäufen mit Gebühr > Erlös den Bruttowert aus `Transaktion.action.payload` verwenden.
 - Steuerkorrektur-Events folgen zeitlich der zugehörigen Buchung und zählen nach Buchungsjahr (`timestamp.year == year`).
@@ -50,11 +50,11 @@ Die Nutzeranleitung steht in `README.md`, weiterführende Details in `docs/DETAI
 ```bash
 python tr.py login                        # Login mit --v2, speichert in .pytr/
 python tr.py export                       # Timeline/Events & PDFs nach tr_export/
-python tr.py calc --year 2026             # Standardansicht (Kurzform -y)
-python tr.py calc --year 2026 --securities  # Wertpapier-Details (Alias --sec)
+python tr.py calc -y 26                   # Standardansicht (auch 2026; 5 = 2005)
+python tr.py calc -y 26 --securities       # Wertpapier-Details (Alias --sec)
 
 # Direkt ohne tr.py
-python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026
+python compute_avg_cost.py --events ./tr_export/all_events.json --year 26
 
 # Entwicklung & Verifikation
 uv sync
@@ -82,9 +82,13 @@ uv run pyright
 - `build_loss_pot_history(trades, year, sales_entries=None, attribution=None)` nutzt `zip(..., strict=True)`, baut `description`/`label` direkt ohne `.removeprefix(...)` und liefert zusätzlich die Kompatibilitätsfelder `display_signed`, `display_change`, `display_pot`.
 - `_attribute_tax_corrections(trades, year, sale_profits=None)` liefert `(references, latest_dividend_correction, sources)`. Priorität in `_match_correction`: eindeutige exakte Teilsumme → eindeutige Einzel-/Suffix-Treffer → eindeutiger naher Teilabgleich (≤31 Tage, ≥50 %) → partielle Verkaufs-Erstattung (älteste zuerst).
 - `estimate_pending_tax_corrections(trades, year, history=None, attribution=None)` nutzt `offset_amount` aus dem chronologischen Ledger und die Grenze `latest_dividend_correction`.
-- Tabellen über `print_table()` mit festen Breiten, `COLOR_TABLE_HEADER`, `display_sign()`-Schwelle (`0,005`), Farben nur bei `sys.stdout.isatty()` und ohne `NO_COLOR`.
-  - Standardansicht beginnt mit `Initialisierung` (`<Jahr>-01-01`, `0,00`), zeigt `Datum | Ereignis | Produkt / Beschreibung | Betrag | Steuer | T-Änderung | Guthaben | Verlusttopf | Saldo` und endet mit `Gesamt | Wertpapiere`.
+- Tabellen über `print_table()` mit festen Breiten, `COLOR_TABLE_HEADER`, `display_sign()`-Schwelle (`0,005`), Farben nur bei `sys.stdout.isatty()` und ohne `NO_COLOR`. Lange Beschreibungen (`wrap_columns={2: MAX_DESCRIPTION_WIDTH}`, über 60 Zeichen) werden bevorzugt an `; `-Grenzen, sonst an Leerzeichen auf Fortsetzungszeilen umgebrochen; dort ist nur die Beschreibungsspalte gefüllt und um vier Leerzeichen eingerückt; eine Fortsetzungszeile, die mit `Dividenden:` beginnt, nutzt `Divs:`; weitere Zeilen nach einer `Divs:`- oder `AgE:`-Zeile sind zusätzlich um die Breite des Präfixes plus Leerzeichen (`len("Divs: ")` bzw. `len("AgE: ")`) eingerückt und beginnen unter dem ersten Titel der jeweiligen Zeile. Footer-Zeilen werden nie umgebrochen.
+  - Standardansicht beginnt mit `VT-Reset` / `Jahresstart: V-Topf auf 0 gesetzt` (`<Jahr>-01-01`, `0,00`), zeigt `Datum | Ereignis | Produkt / Beschreibung | Betrag | Steuer | T-Änderung | Guthaben | V-Topf | Saldo` und endet mit `Gesamt | Wertpapiere`. Unter der Überschrift `Topfrelevante Buchungen <Jahr>:` stehen sechs Legendenzeilen (`Betrag - ...` bis `Saldo - ...`), gefolgt von einer Leerzeile vor der Tabelle.
   - `print_summary()` gibt `Gesamtrechnung` (fett, ohne Doppelpunkt) mit einer einzeiligen Block-Kurzbeschreibung darunter, den beiden oberen Blöcken (Wertpapiere links, Steuerkorrekturen rechts, `SUMMARY_BLOCK_GAP = 16`), dem Dividenden-&-AgE-Block darunter und dem Abschlussblock (`Verlustausgleichstopf`, optionaler Aufschlüsselungszeile `Guthaben − Verlusttopf (≈ TR-App)` wenn beide `> 0`, sowie bei positivem Saldo `Gezahlte Gesamtsteuer auf Wertpapiere` mit kompaktem Hinweis auf ausl. Quellensteuer und nicht abgezogene Schätzungen) aus.
   - `--securities` (`--sec`) zeigt `Details pro Verkauf/Tilgung` und darunter dieselbe `Gesamtrechnung`.
 - Zahlen in Konsole und CSV mit Dezimalkomma (`format_number`, `format_signed`, `format_shares`); Produkt-/Ereignisnamen unverändert.
+- Datumsspalte `<Jahr>-MM-TT`; Datumsangaben in `Produkt / Beschreibung` nur in Steuerkorrektur-Verweisen als `TT.MM.` (ohne Jahr); Dividendenbeschreibungen enthalten `Titel, X Stk. * Dividende je Aktie = Gesamt` (Währung aus dem Export; bei mehr als einem Währungszeichen ohne auffüllende zweite Null, z. B. `10,00 NOK` → `10,0 NOK`, `7,60 NOK` → `7,6 NOK`); nur der Titel ist in der Dividendenfarbe, die Rechnung bleibt farblos (`cell_prefix_colors` in `print_table()`), AgE-Beschreibungen nur den Titel in AgE-Farbe. Verkaufsbeschreibungen (`kind == "sale"`, `format_sale_description`) ergänzen `Titel, X Stk. (ISIN)`, wenn der Titel nicht mit `Long`/`Short` beginnt und die Gesamtlänge `<= MAX_DESCRIPTION_WIDTH` (60) bleibt; sonst und bei Tilgungen bleibt es bei `Titel (ISIN)`.
+- Ereignisspalte nutzt `Dividende`, `Tax Corr` bzw. `Tax Corr est.`; Summary-Texte bleiben ausgeschrieben (`Steuerkorrekturen (Rückerstattungen)`).
+- `docs/beispiel.svg` zeigt unter der Tabellenüberschrift nur die kursive Zeile `~ Spaltenlegende ~` statt der sechs echten Legendenzeilen, damit das Beispielbild kompakt bleibt; die Konsole zeigt weiterhin die vollständige Legende.
+- AgE-Zeilen zeigen `Betrag` ohne `+` in `COLOR_EVENT_AGE` und `Steuer` in `COLOR_RED`; andere Zeilen bleiben vorzeichengefärbt bzw. neutral.
 - Nach Änderungen immer `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check .` und `uv run pyright` prüfen.

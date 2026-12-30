@@ -33,7 +33,7 @@ def _clean_number(text):
 
 
 def parse_money(text):
-    """Parse a money/price text value into a float (EUR).
+    """Parse a money/price text value into a float without currency conversion.
 
     Handles German and English TR templates, currency symbols and fee labels
     such as 'Kostenlos'. Returns None if no number is found.
@@ -49,6 +49,18 @@ def parse_money(text):
         # Some templates wrap the value in extra text; extract the first number.
         m = re.search(r"-?\d+(?:\.\d+)?", clean)
         return float(m.group(0)) if m else None
+
+
+def parse_money_with_currency(text):
+    """Parse money text into `(value, currency token)` from a TR export row."""
+    if text is None:
+        return None, None
+    raw = str(text).replace("\xa0", " ")
+    value = parse_money(raw)
+    if value is None:
+        return None, None
+    currency = re.sub(r"[-\d.,\s]+", "", raw).strip()
+    return value, currency or None
 
 
 def parse_shares(text):
@@ -214,8 +226,9 @@ def parse_trade_event(ev):
     (cancelled/expired/rejected orders, non-executed orders, ...).
     Returned records use side='buy' | 'sell' | 'tax' | 'dividend'. Tax correction
     records (side='tax') represent withholding-tax credits/debits, not share
-    trades. Dividend records (side='dividend') carry net/tax values and are only
-    used for the tax-correction estimate.
+    trades. Dividend records (side='dividend') carry net/tax values; ordinary
+    dividends also carry shares, per-share price and price_currency in the
+    export's original currency for the table description.
     """
     subtitle = (ev.get("subtitle") or "").lower()
     event_type = ev.get("eventType") or ""
@@ -263,12 +276,27 @@ def parse_trade_event(ev):
             tax = abs(tax_raw or 0.0)
             net = float(amount_value) if amount_value is not None else 0.0
             net = max(0.0, net)
+        dividend_shares = None
+        dividend_per_share = None
+        dividend_currency = None
+        if event_type != AGE_EVENT_TYPE:
+            dividend_shares = parse_shares(
+                rows.get("Aktien") or rows.get("Anteile") or rows.get("Stück")
+            )
+            per_share_text = (
+                rows.get("Dividende pro Aktie")
+                or rows.get("Dividende je Aktie")
+                or rows.get("Ausschüttung pro Aktie")
+                or rows.get("Ausschüttung je Aktie")
+            )
+            dividend_per_share, dividend_currency = parse_money_with_currency(per_share_text)
         return {
             "timestamp": ts,
             "side": "dividend",
             "isin": isin,
-            "shares": None,
-            "price": None,
+            "shares": dividend_shares,
+            "price": dividend_per_share,
+            "price_currency": dividend_currency,
             "total": net,
             "net": net,
             "fee": 0.0,
