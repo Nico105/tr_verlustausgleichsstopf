@@ -51,17 +51,20 @@ Ohne `tr.py`-Kurzbefehl:
 ```bash
 python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026
 python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026 --securities
+python compute_avg_cost.py --events ./tr_export/all_events.json --year 2026 --csv
+python compute_avg_cost.py csv --events ./tr_export/all_events.json --year 2026
 ```
 
-- `--year` versteht volle Jahre (`2026`) und Kurzformen (`26` = 2026, `5` = 2005).
-- Die CSV wird nach `CSV/verlusttopf_<jahr>_sales.csv` geschrieben (relativ zum aktuellen Arbeitsordner; über `tr.py calc` immer im Projektordner).
-- Enthält nur Verkäufe und Tilgungen (keine Steuerkorrekturen).
-- Spalten (`;`-getrennt, Dezimalkomma): `date;title;isin;shares;proceeds_eur;cost_basis_eur;profit_eur`.
+- `--year` versteht volle Jahre (`2026`) und Kurzformen (`26` = 2026, `5` = 2005); Standard ist das aktuelle Jahr.
+- `calc` zeigt standardmäßig nur die Auswertung; `-c`, `--csv`, `-e` und `--export` schreiben zusätzlich die CSV.
+- `csv` schreibt nur die CSV und gibt nur die Erfolgsmeldung mit absolutem Pfad aus; im Terminal ist der Pfad ein OSC-8-Link mit `file:///`-Ziel (Strg+Klick in Windows Terminal, VS Code oder mintty; die klassische PowerShell-Konsole/conhost unterstützt keine klickbaren Links). Warnungen werden in diesem stillen Modus unterdrückt. `-d`, `-s`, `--display` und `--show` zeigen zusätzlich die Auswertung inklusive Warnungen (wie `calc -c`).
+- Die CSV wird nach `CSV/verlusttopf_<jahr>.csv` geschrieben (relativ zum aktuellen Arbeitsordner; über `tr.py` immer im Projektordner). Der Ordner `CSV/` wird bei Bedarf erstellt. Gibt es für das gewählte Jahr keine geladenen TR-Buchungen (Käufe, Verkäufe, Dividenden oder Steuerkorrekturen mit Datum in diesem Jahr), wird keine CSV und kein `CSV/`-Ordner angelegt; stattdessen erscheint `Keine TR-Daten für <jahr>: keine CSV erstellt.` Auch bei `calc --securities -c` zeigt die Konsole die Wertpapier-Details, während die CSV die Tabelle der topfrelevanten Buchungen enthält.
+- Inhalt ist die Tabelle der topfrelevanten Buchungen ohne Farben und ohne Zeilenumbruch: Spalten (`;`-getrennt, Dezimalkomma) `Datum;Ereignis;Produkt / Beschreibung;Betrag;Steuer;T-Änderung;Guthaben;V-Topf;Saldo`. In der CSV heißen die Ereignisse `TaxCorr` und `TaxCorrEst`. Die Datei wird als UTF-8 mit BOM (`utf-8-sig`) geschrieben, damit Excel `€`, `ä` und `Ä` korrekt anzeigt. Unicode-Leerzeichen in TR-Titeln (z. B. geschütztes Leerzeichen U+00A0, schmales geschütztes Leerzeichen U+202F, schmales Leerzeichen U+2009) werden beim Einlesen zu normalen Leerzeichen normalisiert; `€`, `ä` und `Ä` bleiben erhalten.
 
 ## Projektstruktur
 
 - `compute_avg_cost.py`: dünner Kompatibilitäts-Einstieg und Re-Exports für Tests/Aufrufer.
-- `tr.py`: Kurzbefehle `login`, `export`, `calc` (speichert Zugangsdaten/Cookies lokal in `.pytr/`, gitignored).
+- `tr.py`: Kurzbefehle `login`, `export`, `calc`, `csv` (speichert Zugangsdaten/Cookies lokal in `.pytr/`, gitignored).
 - `verlusttopf/`:
   - `constants.py`: Konstanten, Regex, Farbdefinitionen, Kategorien.
   - `parsing.py`: Zahlen-/Timestamp-/Event-Parsing und `load_trades()`.

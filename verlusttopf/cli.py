@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,6 @@ from .constants import (
 )
 from .corrections import _attribute_tax_corrections
 from .formatting import (
-    _colors_enabled,
     display_sign,
     format_heading,
     format_number,
@@ -44,13 +44,57 @@ COLUMN_LEGEND = (
     "V-Topf - offener Verlusttopf (noch nicht verrechnete Verluste)",
     "Saldo - Guthaben − V-Topf",
 )
+EVENT_TABLE_HEADERS = (
+    "Datum",
+    "Ereignis",
+    "Produkt / Beschreibung",
+    "Betrag",
+    "Steuer",
+    "T-Änderung",
+    "Guthaben",
+    "V-Topf",
+    "Saldo",
+)
+CSV_EVENT_NAMES = {
+    "Tax Corr": "TaxCorr",
+    "Tax Corr est.": "TaxCorrEst",
+}
+
+
+def _write_event_csv(out_path, rows):
+    """Write the topf-relevant event table as plain UTF-8 CSV (with BOM) without wrapping."""
+    with out_path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f, delimiter=";")
+        writer.writerow(EVENT_TABLE_HEADERS)
+        for row in rows:
+            csv_row = list(row)
+            csv_row[1] = CSV_EVENT_NAMES.get(csv_row[1], csv_row[1])
+            writer.writerow(csv_row)
+
+
+def _format_csv_link(path, *, use_hyperlink=True):
+    """Format the CSV path as an absolute path and optional OSC 8 file link."""
+    resolved = path.resolve()
+    label = str(resolved)
+    if not use_hyperlink:
+        return label
+    uri = resolved.as_uri()
+    return f"\033]8;;{uri}\033\\{label}\033]8;;\033\\"
+
+
+def _has_tr_data(trades, year):
+    """Return whether any parsed TR trade belongs to the requested year."""
+    for trade in trades:
+        timestamp = trade.get("timestamp")
+        if timestamp is not None and timestamp.year == year:
+            return True
+    return False
 
 
 def _default_dependencies():
     """Return the package functions and constants used directly by the CLI."""
     return SimpleNamespace(
         _attribute_tax_corrections=_attribute_tax_corrections,
-        _colors_enabled=_colors_enabled,
         avg_realized_detailed=avg_realized_detailed,
         build_loss_pot_history=build_loss_pot_history,
         COLOR_GREEN=COLOR_GREEN,
@@ -102,6 +146,13 @@ def main(dependencies=None):
         description="Compute Austrian KESt gains (gleitender Durchschnitt) from Trade Republic timeline JSON"
     )
     parser.add_argument(
+        "command",
+        nargs="?",
+        choices=("calc", "csv"),
+        default="calc",
+        help="calc (Standard) zeigt die Auswertung; csv schreibt die CSV der topfrelevanten Buchungen",
+    )
+    parser.add_argument(
         "--events",
         default="all_events.json",
         type=Path,
@@ -136,15 +187,36 @@ def main(dependencies=None):
         ),
     )
     parser.set_defaults(securities=False)
+    parser.add_argument(
+        "-c",
+        "--csv",
+        "-e",
+        "--export",
+        dest="export_csv",
+        action="store_true",
+        help="calc: Auswertung anzeigen und CSV der topfrelevanten Buchungen schreiben",
+    )
+    parser.add_argument(
+        "-d",
+        "-s",
+        "--display",
+        "--show",
+        dest="csv_display",
+        action="store_true",
+        help="csv: CSV schreiben und Auswertung anzeigen",
+    )
     args = parser.parse_args()
     deps = _default_dependencies() if dependencies is None else dependencies
-    use_color = deps._colors_enabled()
+    use_color = True
+    display_view = args.command == "calc" or args.csv_display
+    export_csv = args.command == "csv" or args.export_csv
 
     def print_heading(text):
         print(deps.format_heading(text, use_color=use_color))
 
     # Attribute tax corrections once and reuse the result for display and estimate.
     trades = deps.load_trades(args.events)
+    has_tr_data = _has_tr_data(trades, args.year)
     attribution = deps._attribute_tax_corrections(trades, args.year)
     _, per_sale, warnings, tax_corrections = deps.avg_realized_detailed(
         trades, year=args.year, include_tax_entries=not args.securities, attribution=attribution
@@ -159,12 +231,14 @@ def main(dependencies=None):
         trades, year=args.year, history=history, attribution=attribution
     )
 
-    if not args.securities:
-        print()
-        print_heading(f"Topfrelevante Buchungen {args.year}:")
-        for line in COLUMN_LEGEND:
-            print(line)
-        print()
+    event_rows = None
+    if not args.securities or export_csv:
+        if display_view and not args.securities:
+            print()
+            print_heading(f"Topfrelevante Buchungen {args.year}:")
+            for line in COLUMN_LEGEND:
+                print(line)
+            print()
         display_items = []
         for index, row in enumerate(history):
             display_items.append((row["date"], 0, row["timestamp"].isoformat(), index, row))
@@ -342,40 +416,32 @@ def main(dependencies=None):
             saldo_color = deps.sign_color(last_saldo_value)
             if saldo_color:
                 cell_colors[(footer_index, 8)] = saldo_color
-        table_width = deps.print_table(
-            [
-                "Datum",
-                "Ereignis",
-                "Produkt / Beschreibung",
-                "Betrag",
-                "Steuer",
-                "T-Änderung",
-                "Guthaben",
-                "V-Topf",
-                "Saldo",
-            ],
-            rows,
-            right_align={3, 4, 5, 6, 7, 8},
-            cell_colors=cell_colors,
-            cell_prefix_colors=prefix_colors,
-            bold_cells=bold_cells,
-            footer_rows=footer_rows,
-            use_color=use_color,
-            wrap_columns={2: MAX_DESCRIPTION_WIDTH},
-        )
-        deps.print_summary(
-            args.year,
-            trades,
-            sales_entries,
-            history,
-            attribution,
-            securities_total,
-            tax_corrections,
-            estimated_tax,
-            use_color=use_color,
-            table_width=table_width,
-        )
-    else:
+        event_rows = rows
+        if display_view and not args.securities:
+            table_width = deps.print_table(
+                EVENT_TABLE_HEADERS,
+                rows,
+                right_align={3, 4, 5, 6, 7, 8},
+                cell_colors=cell_colors,
+                cell_prefix_colors=prefix_colors,
+                bold_cells=bold_cells,
+                footer_rows=footer_rows,
+                use_color=use_color,
+                wrap_columns={2: MAX_DESCRIPTION_WIDTH},
+            )
+            deps.print_summary(
+                args.year,
+                trades,
+                sales_entries,
+                history,
+                attribution,
+                securities_total,
+                tax_corrections,
+                estimated_tax,
+                use_color=use_color,
+                table_width=table_width,
+            )
+    if display_view and args.securities:
         print()
         print_heading(f"Realisierte Gewinne/Verluste {args.year}")
         print_heading("Details pro Verkauf/Tilgung:")
@@ -435,29 +501,19 @@ def main(dependencies=None):
             table_width=table_width,
         )
 
-    # Write CSV for further analysis. It intentionally contains only realized
-    # sales/redemptions, not tax corrections (those are in the default view).
-    deps.CSV_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = deps.CSV_DIR / f"verlusttopf_{args.year}_sales.csv"
-    with out_path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f, delimiter=";")
-        w.writerow(
-            ["date", "title", "isin", "shares", "proceeds_eur", "cost_basis_eur", "profit_eur"]
-        )
-        for s in sales_entries:
-            w.writerow(
-                [
-                    s["date"],
-                    s["title"],
-                    s["isin"],
-                    deps.format_shares(s["shares"]),
-                    deps.format_number(s["proceeds"]),
-                    deps.format_number(s["cost_basis"]),
-                    deps.format_number(s["profit"]),
-                ]
-            )
-    print(f"\nCSV gespeichert: {out_path}")
-    if warnings:
+    if export_csv:
+        if display_view:
+            print()
+        if not has_tr_data:
+            print(f"Keine TR-Daten für {args.year}: keine CSV erstellt.")
+        else:
+            deps.CSV_DIR.mkdir(parents=True, exist_ok=True)
+            out_path = deps.CSV_DIR / f"verlusttopf_{args.year}.csv"
+            assert event_rows is not None
+            _write_event_csv(out_path, event_rows)
+            link = _format_csv_link(out_path, use_hyperlink=sys.stdout.isatty())
+            print(f"CSV gespeichert: {link}")
+    if warnings and display_view:
         print("\nWARNUNGEN:")
         for msg in warnings:
             print(" -", msg)

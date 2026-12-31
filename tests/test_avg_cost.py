@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,11 @@ EXPECTED_COLUMN_LEGEND = [
     "V-Topf - offener Verlusttopf (noch nicht verrechnete Verluste)",
     "Saldo - Guthaben − V-Topf",
 ]
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text):
+    return ANSI_RE.sub("", text)
 
 
 def make_event(
@@ -113,6 +119,24 @@ def test_parse_basic_buy_sell(anonymized_test_data):
     assert abs(sell["fee"] - 0.20) < 1e-6
     assert abs(sell["total"] - 17.80) < 1e-6  # net after fee
     assert abs(sell["gross_total"] - 18.00) < 1e-6  # nested gross proceeds
+
+
+def test_parse_normalizes_special_whitespace_in_titles():
+    sell = make_event(
+        "sell",
+        isin="US0000000014",
+        shares=10,
+        price=12,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell["title"] = "Long  1\u00a0234,567\u202f€\tÄnderung"
+    correction = make_tax_correction_event(5.5, "2026-01-15T10:00:00.000+0000")
+    correction["title"] = "Steuer\u2009korrektur\u00a0Muster"
+    dividend = make_dividend_event(title="Muster\u00a0Dividende\u3000ä")
+    assert parse_ok(sell)["title"] == "Long  1 234,567 € Änderung"
+    assert parse_ok(correction)["title"] == "Steuer korrektur Muster"
+    assert parse_ok(dividend)["title"] == "Muster Dividende ä"
 
 
 def test_avg_cost_profit():
@@ -626,7 +650,8 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    out = result.stdout
+    assert "\x1b[" in result.stdout
+    out = strip_ansi(result.stdout)
     table_lines = [line for line in out.splitlines() if line.count("|") == 8]
     assert len(table_lines) == 5  # header + init + sale + tax correction + total
     pipe_positions = [{i for i, char in enumerate(line) if char == "|"} for line in table_lines]
@@ -700,7 +725,7 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
     assert "Gesamt (Verlustausgleich)" not in out
     assert "+20,00 | Verlustausgleichstopf" in out
     assert "0,00 | Gezahlte Gesamtsteuer auf Wertpapiere" in out
-    summary = out[out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")]
+    summary = out[out.index("Gesamtrechnung") :]
     summary_lines = summary.splitlines()
     assert "€" not in summary
     assert "" not in summary_lines
@@ -728,11 +753,8 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
         "5,50",
         "0,00",
     ]
-    assert "\x1b[" not in out
-    csv_path = tmp_path / "CSV" / "verlusttopf_2026_sales.csv"
-    assert csv_path.is_file()
-    csv_text = csv_path.read_text(encoding="utf-8")
-    assert "2026-02-01;Musterzertifikat 12,50 $;US0000000014;10;120,00;100,00;20,00" in csv_text
+    assert "CSV gespeichert:" not in out
+    assert not (tmp_path / "CSV").exists()
 
     default_result = subprocess.run(
         [
@@ -751,7 +773,9 @@ def test_cli_list_output_aligned_and_includes_tax(tmp_path):
         check=False,
     )
     assert default_result.returncode == 0, default_result.stderr
-    assert default_result.stdout == out
+    assert "\x1b[" in default_result.stdout
+    assert strip_ansi(default_result.stdout) == out
+    assert not (tmp_path / "CSV").exists()
 
 
 def test_summary_hyphen_lines_match_table_width_and_block_gap(tmp_path, monkeypatch, capsys):
@@ -786,7 +810,7 @@ def test_summary_hyphen_lines_match_table_width_and_block_gap(tmp_path, monkeypa
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     lines = out.splitlines()
     summary_index = lines.index("Gesamtrechnung")
     table_border = lines[9]
@@ -1362,7 +1386,7 @@ def test_cli_list_positive_balance_without_separator(tmp_path, monkeypatch, caps
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     lines = out.splitlines()
     assert "Verlustausgleichstopf geleert" not in out
     gain_line = next(line for line in lines if line.startswith("2026-03-01"))
@@ -1443,7 +1467,6 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
     events_path = tmp_path / "events.json"
     events_path.write_text(json.dumps(events), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1628,9 +1651,7 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
     last_event_cells = [cell.strip() for cell in lines[total_index - 2].split("|")]
     assert last_event_cells[8] == f"{cv.ANSI_BOLD}0,00{cv.ANSI_RESET}"
 
-    summary_lines = out[
-        out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")
-    ].splitlines()
+    summary_lines = out[out.index("Gesamtrechnung") :].split("\n\nWARNUNGEN:")[0].splitlines()
     visible_lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in summary_lines]
     assert "€" not in "\n".join(visible_lines)
     assert "" not in visible_lines
@@ -1653,7 +1674,7 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
         "50,00",
     ]
 
-    list_summary = out[out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")]
+    list_summary = out[out.index("Gesamtrechnung") :].split("\n\nWARNUNGEN:")[0]
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1668,9 +1689,7 @@ def test_cli_list_colors_and_hierarchical_summary(tmp_path, monkeypatch, capsys)
     )
     cv.main()
     normal_out = capsys.readouterr().out
-    normal_summary = normal_out[
-        normal_out.index("Gesamtrechnung") : normal_out.index("\n\nCSV gespeichert:")
-    ]
+    normal_summary = normal_out[normal_out.index("Gesamtrechnung") :].split("\n\nWARNUNGEN:")[0]
 
     def summary_content(text):
         # Border and trailing padding follow the table width before the summary.
@@ -1769,7 +1788,7 @@ def test_summary_dividend_block_lists_product_amounts(tmp_path, monkeypatch, cap
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     assert "Σ =  69,10 | Dividenden & AgE (brutto)" in out
     labels = re.sub(
         r"\s+",
@@ -1781,7 +1800,7 @@ def test_summary_dividend_block_lists_product_amounts(tmp_path, monkeypatch, cap
         "EPSILON 1,00; ZETA 0,50; LONG DIVIDEND NAME 0,10)" in labels
     )
     assert "- AgE (GAMMA ETF 40,00)" in labels
-    summary = out[out.index("Gesamtrechnung") : out.index("\n\nCSV gespeichert:")]
+    summary = out[out.index("Gesamtrechnung") :]
     summary_lines = summary.splitlines()
     border_lines = [line for line in summary_lines if line and set(line) == {"-"}]
     assert border_lines
@@ -2208,6 +2227,7 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
             str(events_path),
             "--year",
             "2026",
+            "--csv",
         ],
         capture_output=True,
         text=True,
@@ -2217,7 +2237,7 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    out = result.stdout
+    out = strip_ansi(result.stdout)
     assert "Topfrelevante Buchungen" in out
     estimate_line = next(
         line
@@ -2232,12 +2252,22 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
     assert "Gesamt (Verlustausgleich)" not in out
     assert "-90,00 | Verlustausgleichstopf" in out
     assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in out
-    csv_path = tmp_path / "CSV" / "verlusttopf_2026_sales.csv"
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
     assert csv_path.is_file()
-    csv_text = csv_path.read_text(encoding="utf-8")
-    assert "2026-01-02;TEST;US0000000020;10;900,00;1000,00;-100,00" in csv_text
-    assert "Steuerkorrektur" not in csv_text
-    assert not (tmp_path / "verlusttopf_2026_sales.csv").exists()
+    csv_text = csv_path.read_text(encoding="utf-8-sig")
+    csv_lines = csv_text.splitlines()
+    assert csv_lines[0] == (
+        "Datum;Ereignis;Produkt / Beschreibung;Betrag;Steuer;T-Änderung;Guthaben;V-Topf;Saldo"
+    )
+    assert (
+        "2026-01-02;Verkauf;TEST, 10 Stk. (US0000000020);-100,00;0;-100,00;0,00;100,00;-100,00"
+        in csv_lines
+    )
+    estimate_csv = next(line for line in csv_lines if line.startswith("2026-02-01;TaxCorrEst;"))
+    assert estimate_csv.split(";")[2] == "TESTDIV (US0000000020)"
+    assert ";Tax Corr" not in csv_text
+    assert "\x1b[" not in csv_text
+    assert not (tmp_path / "verlusttopf_2026.csv").exists()
 
     details_result = subprocess.run(
         [
@@ -2257,21 +2287,405 @@ def test_cli_creates_csv_folder_and_includes_estimated_tax(tmp_path):
         check=False,
     )
     assert details_result.returncode == 0, details_result.stderr
-    assert "1,25 | Steuerkorrektur (geschätzt, noch nicht gebucht)" in details_result.stdout
-    assert "Gesamt (Verlustausgleich)" not in details_result.stdout
-    assert "-90,00 | Verlustausgleichstopf" in details_result.stdout
-    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in details_result.stdout
-    assert "Details pro Verkauf/Tilgung:" in details_result.stdout
-    assert "VT-Reset" not in details_result.stdout
-    detail_line = next(
-        line for line in details_result.stdout.splitlines() if line.startswith("2026-01-02")
-    )
+    details_out = strip_ansi(details_result.stdout)
+    assert "1,25 | Steuerkorrektur (geschätzt, noch nicht gebucht)" in details_out
+    assert "Gesamt (Verlustausgleich)" not in details_out
+    assert "-90,00 | Verlustausgleichstopf" in details_out
+    assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in details_out
+    assert "Details pro Verkauf/Tilgung:" in details_out
+    assert "VT-Reset" not in details_out
+    detail_line = next(line for line in details_out.splitlines() if line.startswith("2026-01-02"))
     detail_cells = [cell.strip() for cell in detail_line.split("|")]
     assert detail_cells[1] == "Verkauf"
     assert detail_cells[2] == "TEST (US0000000020)"
     assert detail_cells[5] == "1000,00"
     assert detail_cells[6] == "-100,00"
     assert detail_cells[7] == "0"
+
+
+def test_format_csv_link_returns_absolute_path_without_hyperlink(tmp_path):
+    path = tmp_path / "CSV" / "verlusttopf 2026.csv"
+    resolved = path.resolve()
+    assert cv._format_csv_link(path, use_hyperlink=False) == str(resolved)
+
+
+def test_format_csv_link_wraps_absolute_file_uri_in_osc8(tmp_path):
+    path = tmp_path / "CSV" / "verlusttopf 2026.csv"
+    resolved = path.resolve()
+    link = cv._format_csv_link(path, use_hyperlink=True)
+    assert link == f"\x1b]8;;{resolved.as_uri()}\x1b\\{resolved}\x1b]8;;\x1b\\"
+    assert resolved.as_uri().startswith("file:///")
+    assert "%20" in resolved.as_uri()
+
+
+def test_csv_command_is_quiet_and_uses_taxcorr_event_names(tmp_path):
+    buy = make_event(
+        "buy",
+        isin="US0000000020",
+        shares=10,
+        price=100,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000020",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    correction = make_tax_correction_event(5.5, "2026-01-15T10:00:00.000+0000")
+    dividend = make_dividend_event(dt="2026-02-01T10:00:00.000+0000")
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell, correction, dividend]), encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "compute_avg_cost.py"),
+            "csv",
+            "--events",
+            str(events_path),
+            "-y",
+            "2026",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+    assert result.stdout.splitlines() == [f"CSV gespeichert: {csv_path.resolve()}"]
+    assert "Topfrelevante Buchungen" not in result.stdout
+    assert "Gesamtrechnung" not in result.stdout
+    assert "\x1b[" not in result.stdout
+    assert csv_path.is_file()
+    csv_text = csv_path.read_text(encoding="utf-8-sig")
+    csv_lines = csv_text.splitlines()
+    assert csv_lines[0] == (
+        "Datum;Ereignis;Produkt / Beschreibung;Betrag;Steuer;T-Änderung;Guthaben;V-Topf;Saldo"
+    )
+    assert any(line.startswith("2026-01-15;TaxCorr;") for line in csv_lines)
+    assert any(line.startswith("2026-02-01;TaxCorrEst;") for line in csv_lines)
+    assert ";Tax Corr" not in csv_text
+    assert "\x1b[" not in csv_text
+    assert csv_lines[-1].startswith(";Gesamt;Wertpapiere;")
+
+
+def test_csv_written_with_utf8_bom_and_normalized_title(tmp_path, monkeypatch, capsys):
+    buy = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=100,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000014",
+        shares=10,
+        price=90,
+        fee=0,
+        dt="2026-01-02T10:00:00.000+0000",
+    )
+    sell["title"] = "Long 1\u00a0234,567 € Änderung"
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "csv",
+            "--events",
+            str(events_path),
+            "-y",
+            "2026",
+        ],
+    )
+    cv.main()
+    capsys.readouterr()
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+    raw = csv_path.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    csv_text = raw.decode("utf-8-sig")
+    csv_lines = csv_text.splitlines()
+    assert csv_lines[0] == (
+        "Datum;Ereignis;Produkt / Beschreibung;Betrag;Steuer;T-Änderung;Guthaben;V-Topf;Saldo"
+    )
+    sell_line = next(line for line in csv_lines if line.startswith("2026-01-02;Verkauf;"))
+    assert sell_line.split(";")[2] == "Long 1 234,567 € Änderung (US0000000014)"
+    assert "\u00a0" not in csv_text
+    assert "€" in csv_text
+    assert "Änderung" in csv_text
+
+
+def test_calc_and_csv_display_aliases_match(tmp_path, monkeypatch, capsys):
+    buy = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=10,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000014",
+        shares=10,
+        price=12,
+        fee=0,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    outputs = []
+    cases = [
+        ["calc", "-c"],
+        ["calc", "--csv"],
+        ["calc", "-e"],
+        ["calc", "--export"],
+        ["csv", "-d"],
+        ["csv", "-s"],
+        ["csv", "--display"],
+        ["csv", "--show"],
+    ]
+    for case in cases:
+        csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+        if csv_path.exists():
+            csv_path.unlink()
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [str(ROOT / "compute_avg_cost.py"), *case, "--events", str(events_path), "-y", "2026"],
+        )
+        cv.main()
+        out = capsys.readouterr().out
+        assert "Topfrelevante Buchungen 2026:" in out
+        assert "Gesamtrechnung" in out
+        assert out.rstrip().endswith(f"CSV gespeichert: {csv_path.resolve()}")
+        assert csv_path.is_file()
+        outputs.append(out)
+    assert len(set(outputs)) == 1
+
+
+def test_csv_command_emits_osc8_link_in_tty(tmp_path, monkeypatch, capsys):
+    event = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=10,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([event]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(ROOT / "compute_avg_cost.py"), "csv", "--events", str(events_path), "-y", "2026"],
+    )
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    cv.main()
+    out = capsys.readouterr().out
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+    resolved = csv_path.resolve()
+    expected_link = f"\x1b]8;;{resolved.as_uri()}\x1b\\{resolved}\x1b]8;;\x1b\\"
+    assert out.splitlines() == [f"CSV gespeichert: {expected_link}"]
+
+
+def test_csv_command_suppresses_warnings_unless_displaying(tmp_path, monkeypatch, capsys):
+    age = make_dividend_event(
+        isin="IE000TEST080",
+        net=0.0,
+        tax=11.0,
+        dt="2026-04-01T10:00:00.000+0000",
+        title="TESTETF",
+        event_type="SSP_CORPORATE_ACTION_DIVIDEND_EQUIVALENT",
+        subtitle="Ausschüttung / Ausschüttungsgleicher Ertrag",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([age]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    base_argv = [
+        str(ROOT / "compute_avg_cost.py"),
+        "csv",
+        "--events",
+        str(events_path),
+        "-y",
+        "2026",
+    ]
+    monkeypatch.setattr(sys, "argv", base_argv)
+    cv.main()
+    out = capsys.readouterr().out
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+    assert out.splitlines() == [f"CSV gespeichert: {csv_path.resolve()}"]
+    assert csv_path.is_file()
+
+    monkeypatch.setattr(sys, "argv", [*base_argv, "-d"])
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Topfrelevante Buchungen 2026:" in out
+    assert "WARNUNGEN:" in out
+    assert "Kein Bestand für TESTETF" in out
+
+
+def test_calc_securities_with_csv_exports_event_table(tmp_path, monkeypatch, capsys):
+    buy = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=10,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    sell = make_event(
+        "sell",
+        isin="US0000000014",
+        shares=10,
+        price=12,
+        fee=0,
+        dt="2026-02-01T10:00:00.000+0000",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([buy, sell]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "--events",
+            str(events_path),
+            "-y",
+            "2026",
+            "--securities",
+            "-c",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert "Details pro Verkauf/Tilgung:" in out
+    assert "Topfrelevante Buchungen" not in out
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+    assert out.rstrip().endswith(f"CSV gespeichert: {csv_path.resolve()}")
+    csv_text = csv_path.read_text(encoding="utf-8-sig")
+    assert "2026-01-01;VT-Reset;Jahresstart: V-Topf auf 0 gesetzt" in csv_text
+    assert "2026-02-01;Verkauf;TEST, 10 Stk. (US0000000014);+20,00" in csv_text
+
+
+def test_csv_not_created_for_year_without_tr_data(tmp_path, monkeypatch, capsys):
+    event = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=10,
+        fee=0,
+        dt="2026-01-01T10:00:00.000+0000",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([event]), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "csv",
+            "--events",
+            str(events_path),
+            "-y",
+            "2025",
+        ],
+    )
+    cv.main()
+    out = capsys.readouterr().out
+    assert out.splitlines() == ["Keine TR-Daten für 2025: keine CSV erstellt."]
+    assert not (tmp_path / "CSV").exists()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(ROOT / "compute_avg_cost.py"),
+            "calc",
+            "-c",
+            "--events",
+            str(events_path),
+            "-y",
+            "2025",
+        ],
+    )
+    cv.main()
+    out = strip_ansi(capsys.readouterr().out)
+    assert "Topfrelevante Buchungen 2025:" in out
+    assert "Keine TR-Daten für 2025: keine CSV erstellt." in out
+    assert not (tmp_path / "CSV").exists()
+
+
+def test_csv_command_defaults_to_current_year(tmp_path):
+    year = datetime.now().year
+    event = make_event(
+        "buy",
+        isin="US0000000014",
+        shares=10,
+        price=10,
+        fee=0,
+        dt=f"{year}-01-15T10:00:00.000+0000",
+    )
+    events_path = tmp_path / "events.json"
+    events_path.write_text(json.dumps([event]), encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "compute_avg_cost.py"),
+            "csv",
+            "--events",
+            str(events_path),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    csv_path = tmp_path / "CSV" / f"verlusttopf_{year}.csv"
+    assert result.stdout.splitlines() == [f"CSV gespeichert: {csv_path.resolve()}"]
+    assert csv_path.is_file()
+
+
+def test_tr_py_csv_command_forwards_subcommand(monkeypatch):
+    import tr
+
+    calls = []
+
+    def fake_run(cmd, cwd, check):
+        calls.append((cmd, cwd, check))
+        return __import__("types").SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(tr.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit) as exc:
+        tr.main(["csv", "-y", "26", "-d"])
+    assert exc.value.code == 0
+    cmd, cwd, check = calls[0]
+    assert cmd[:3] == [sys.executable, str(tr.ROOT / "compute_avg_cost.py"), "csv"]
+    assert cmd[3:5] == ["--events", str(tr.ROOT / "tr_export" / "all_events.json")]
+    assert cmd[5:] == ["-y", "26", "-d"]
+    assert cwd == tr.ROOT
+    assert check is False
 
 
 def test_short_commands_use_project_local_pytr(tmp_path):
@@ -2619,7 +3033,7 @@ def test_cli_list_shows_tax_correction_reference(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     correction_line = next(
-        line for line in result.stdout.splitlines() if line.startswith("2026-12-18")
+        line for line in strip_ansi(result.stdout).splitlines() if line.startswith("2026-12-18")
     )
     correction_cells = [cell.strip() for cell in correction_line.split("|")]
     assert correction_cells[1] == "Tax Corr"
@@ -2674,7 +3088,17 @@ def test_cli_attributes_tax_corrections_once(tmp_path, monkeypatch):
 
 def test_cli_uses_patched_wrapper_dependencies(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cv, "load_trades", lambda path: [])
+    trade = parse_ok(
+        make_event(
+            "buy",
+            isin="US0000000014",
+            shares=10,
+            price=10,
+            fee=0,
+            dt="2026-01-01T10:00:00.000+0000",
+        )
+    )
+    monkeypatch.setattr(cv, "load_trades", lambda path: [trade])
     monkeypatch.setattr(cv, "CSV_DIR", tmp_path / "CSV")
     monkeypatch.setattr(
         sys,
@@ -2685,17 +3109,22 @@ def test_cli_uses_patched_wrapper_dependencies(tmp_path, monkeypatch, capsys):
             "missing.json",
             "--year",
             "2026",
+            "--csv",
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     assert "Topfrelevante Buchungen" in out
     assert "VT-Reset" in out
     assert "Details pro Verkauf/Tilgung:" not in out
     assert "Gesamt (Verlustausgleich)" not in out
     assert "0,00 | Verlustausgleichstopf" in out
     assert "Gezahlte Gesamtsteuer auf Wertpapiere" not in out
-    assert (tmp_path / "CSV" / "verlusttopf_2026_sales.csv").exists()
+    csv_path = tmp_path / "CSV" / "verlusttopf_2026.csv"
+    assert csv_path.exists()
+    assert "2026-01-01;VT-Reset;Jahresstart: V-Topf auf 0 gesetzt" in csv_path.read_text(
+        encoding="utf-8-sig"
+    )
 
 
 def test_cli_list_excludes_savings_plan_and_saveback(
@@ -2721,7 +3150,7 @@ def test_cli_list_excludes_savings_plan_and_saveback(
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     assert out.startswith("\nTopfrelevante Buchungen 2026:\n")
     assert "(ohne Käufe, inkl. Steuerkorrekturen)" not in out
     assert "(keine Einträge)" not in out
@@ -2745,7 +3174,6 @@ def test_cli_list_empty_year_initialization_not_bold(tmp_path, monkeypatch, caps
     events_path = tmp_path / "events.json"
     events_path.write_text("[]", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -2839,7 +3267,7 @@ def test_cli_wraps_long_tax_correction_reference_into_continuation_row(
         ],
     )
     cv.main()
-    lines = capsys.readouterr().out.splitlines()
+    lines = strip_ansi(capsys.readouterr().out).splitlines()
     correction_index = next(
         index for index, line in enumerate(lines) if line.startswith("2026-03-03")
     )
@@ -3305,7 +3733,7 @@ def test_details_calc_redemption_and_negative_pot(tmp_path, monkeypatch, capsys)
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     assert "Details pro Verkauf/Tilgung:" in out
     lines = out.splitlines()
     detail_line = next(line for line in lines if line.startswith("2026-02-01"))
@@ -3318,7 +3746,6 @@ def test_details_calc_redemption_and_negative_pot(tmp_path, monkeypatch, capsys)
     assert detail_cells[7] == "0"
     assert "-20,00 | Verlustausgleichstopf" in out
     assert "Negativ => nachfolgende Gewinne sind bis zu diesem Betrag steuerfrei." in out
-    assert "\x1b[" not in out
 
 
 def test_cli_colors_tilgung_tax_estimate_and_age_warning_euro(tmp_path, monkeypatch, capsys):
@@ -3376,7 +3803,6 @@ def test_cli_colors_tilgung_tax_estimate_and_age_warning_euro(tmp_path, monkeypa
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -3443,7 +3869,6 @@ def test_summary_negative_block_is_bold_red_and_cyan(tmp_path, monkeypatch, caps
     events_path = tmp_path / "events.json"
     events_path.write_text(json.dumps([buy, sell]), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cv, "_colors_enabled", lambda: True)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -3593,8 +4018,19 @@ def test_year_alias_y(tmp_path, monkeypatch, capsys):
 
 
 def test_year_accepts_short_forms(tmp_path, monkeypatch, capsys):
+    events = [
+        make_event(
+            "buy",
+            isin="US0000000014",
+            shares=10,
+            price=10,
+            fee=0,
+            dt=f"{year}-01-15T10:00:00.000+0000",
+        )
+        for year in (2025, 2005, 2026)
+    ]
     events_path = tmp_path / "events.json"
-    events_path.write_text("[]", encoding="utf-8")
+    events_path.write_text(json.dumps(events), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     for value, expected in (("25", 2025), ("5", 2005), ("2026", 2026)):
         monkeypatch.setattr(
@@ -3606,12 +4042,13 @@ def test_year_accepts_short_forms(tmp_path, monkeypatch, capsys):
                 str(events_path),
                 "-y",
                 value,
+                "--csv",
             ],
         )
         cv.main()
         out = capsys.readouterr().out
         assert f"Topfrelevante Buchungen {expected}:" in out
-        assert (tmp_path / "CSV" / f"verlusttopf_{expected}_sales.csv").is_file()
+        assert (tmp_path / "CSV" / f"verlusttopf_{expected}.csv").is_file()
 
     for invalid in ("125", "0000", "0005", "abc"):
         monkeypatch.setattr(
@@ -3682,7 +4119,7 @@ def test_cli_main_direct_with_three_columns(tmp_path, monkeypatch, capsys):
         ],
     )
     cli_module.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     assert "Guthaben" in out
     assert "V-Topf" in out
     assert "Saldo" in out
@@ -3708,7 +4145,7 @@ def test_details_calc_empty_table(tmp_path, monkeypatch, capsys):
         ],
     )
     cv.main()
-    out = capsys.readouterr().out
+    out = strip_ansi(capsys.readouterr().out)
     assert "Details pro Verkauf/Tilgung:" in out
     assert "(keine Einträge)" in out
     assert "Gesamt (Verlustausgleich)" not in out

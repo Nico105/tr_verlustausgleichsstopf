@@ -8,6 +8,7 @@ used by tests and callers that import it as a module.
 
 import sys
 
+from verlusttopf.cli import _format_csv_link
 from verlusttopf.cli import main as _cli_main
 from verlusttopf.constants import (
     AGE_EVENT_TYPE,
@@ -51,7 +52,6 @@ from verlusttopf.corrections import (
     tax_correction_references,
 )
 from verlusttopf.formatting import (
-    _colors_enabled,
     _dividend_breakdown,
     _dividend_product_totals,
     _security_breakdown,
@@ -124,11 +124,11 @@ __all__ = [
     "_all_sale_profits",
     "_attribute_tax_corrections",
     "_clean_number",
-    "_colors_enabled",
     "_consume_partial_sale_refund",
     "_dividend_breakdown",
     "_dividend_product_totals",
     "_dividend_tax_base",
+    "_format_csv_link",
     "_format_tax_reference_date",
     "_latest_dividend_correction",
     "_ledger_dividend_income",

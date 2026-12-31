@@ -219,6 +219,13 @@ def _parse_timestamp(ts_raw):
     return datetime.fromisoformat(text)
 
 
+def _normalize_title(title):
+    """Replace Unicode whitespace other than spaces in a TR title with normal spaces."""
+    if title is None:
+        return None
+    return re.sub(r"[^\S ]+", " ", str(title))
+
+
 def parse_trade_event(ev):
     """Convert one timeline event into a normalized trade, dividend or tax record.
 
@@ -232,6 +239,7 @@ def parse_trade_event(ev):
     """
     subtitle = (ev.get("subtitle") or "").lower()
     event_type = ev.get("eventType") or ""
+    title = _normalize_title(ev.get("title"))
 
     if event_type == "SSP_TAX_CORRECTION":
         status = (ev.get("status") or "").lower()
@@ -248,7 +256,7 @@ def parse_trade_event(ev):
             "total": amount,
             "fee": 0.0,
             "tax": 0.0,
-            "title": ev.get("title") or "Steuerkorrektur",
+            "title": title or "Steuerkorrektur",
             "instrument_type": None,
         }
 
@@ -302,7 +310,7 @@ def parse_trade_event(ev):
             "fee": 0.0,
             "tax": tax,
             "gross_total": None,
-            "title": ev.get("title") or "Dividende",
+            "title": title or "Dividende",
             "redemption": False,
             "event_type": event_type,
             "instrument_type": extract_instrument_type(ev),
@@ -419,7 +427,7 @@ def parse_trade_event(ev):
         "fee": fee,
         "tax": tax,
         "gross_total": gross_total,
-        "title": ev.get("title"),
+        "title": title,
         "redemption": redemption,
         "instrument_type": extract_instrument_type(ev),
     }

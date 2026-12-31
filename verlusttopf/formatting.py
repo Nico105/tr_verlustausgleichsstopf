@@ -1,8 +1,5 @@
 """Formatting, colors, breakdowns, tables and summary output."""
 
-import os
-import sys
-
 from .constants import (
     AGE_EVENT_TYPE,
     ANSI_BOLD,
@@ -111,11 +108,6 @@ def entry_label(entry):
     if entry.get("kind") == "tax_estimate":
         label = "Steuerkorrektur (geschätzt): " + label
     return label
-
-
-def _colors_enabled():
-    """Use ANSI colors only in an interactive terminal unless NO_COLOR is set."""
-    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
 
 def security_category(entry):
@@ -341,7 +333,7 @@ def print_table(
     cell_prefix_colors=None,
     bold_cells=None,
     footer_rows=0,
-    use_color=None,
+    use_color=True,
     wrap_columns=None,
 ):
     """Print an ASCII table with fixed column widths and aligned '|' separators.
@@ -366,8 +358,6 @@ def print_table(
     if not rows:
         print("  (keine Einträge)")
         return None
-    if use_color is None:
-        use_color = _colors_enabled()
     headers = [str(c) for c in headers]
     logical_rows = [[str(c) for c in row] for row in rows]
     right = set(right_align)
@@ -508,7 +498,7 @@ def print_summary(
     tax_corrections,
     estimated_tax,
     total_realized=None,
-    use_color=None,
+    use_color=True,
     table_width=None,
 ):
     """Print the shared hierarchical summary for default and --securities output.
@@ -526,8 +516,6 @@ def print_summary(
     above the summary).
     `total_realized` is accepted for backwards compatibility and ignored.
     """
-    if use_color is None:
-        use_color = _colors_enabled()
     security_breakdown = _security_breakdown(sales_entries)
     correction_breakdown = _tax_correction_breakdown(trades, year, attribution)
     dividend_breakdown = _dividend_breakdown(history)

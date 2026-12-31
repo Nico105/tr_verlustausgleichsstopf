@@ -7,6 +7,7 @@ The long pytr commands are stored here:
   export: uvx --from git+https://github.com/pytr-org/pytr.git@refs/pull/392/merge pytr dl_docs \
               tr_export --export-transactions --export-format csv --v2
   calc:   compute_avg_cost.py --events tr_export/all_events.json ...
+  csv:    compute_avg_cost.py csv --events tr_export/all_events.json ...
 
 pytr normally stores credentials/cookies in ~/.pytr. This wrapper patches pytr
 so the files stay in the project-local .pytr/ folder (gitignored).
@@ -76,9 +77,11 @@ def _run_pytr(args):
     raise SystemExit(result.returncode)
 
 
-def _run_calc(args):
+def _run_calc(args, command=None):
     """Run compute_avg_cost.py from the project root."""
     cmd = [sys.executable, str(ROOT / "compute_avg_cost.py")]
+    if command:
+        cmd.append(command)
     if "--events" not in args:
         cmd.extend(["--events", str(ROOT / "tr_export" / "all_events.json")])
     cmd.extend(args)
@@ -91,6 +94,7 @@ def _print_usage():
     print("  python tr.py login [pytr-Optionen]")
     print("  python tr.py export [pytr-Optionen]")
     print("  python tr.py calc [compute_avg_cost-Optionen]")
+    print("  python tr.py csv [compute_avg_cost-Optionen]")
 
 
 def main(argv=None):
@@ -115,6 +119,8 @@ def main(argv=None):
         _run_pytr(args)
     elif command == "calc":
         _run_calc(extra)
+    elif command == "csv":
+        _run_calc(extra, command="csv")
     elif command == "_pytr":
         _pytr_local_main(extra)
     else:

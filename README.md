@@ -19,10 +19,10 @@ python tr.py login                        # einmalig: Login in TR-App bestätige
 python tr.py export                       # Timeline/Events & PDFs nach tr_export/ laden
 python tr.py calc                         # aktuelles Jahr: Ereignistabelle + Gesamtrechnung
 python tr.py calc --year 2026             # bestimmtes Steuerjahr (Kurzform: -y 26)
+python tr.py calc -c                      # zusätzlich CSV exportieren
 python tr.py calc --securities            # Details pro Verkauf/Tilgung (Kurzform: --sec)
+python tr.py csv                          # CSV erstellen, -y für Jahresangabe
 ```
-
-`--list` und `--all` zeigen ebenfalls die Standardansicht. `CSV/verlusttopf_<jahr>_sales.csv` (nur Verkäufe und Tilgungen) wird automatisch geschrieben. `NO_COLOR=1` deaktiviert die Farben.
 
 ## Die 3 Topf-Spalten kurz erklärt
 
